@@ -7,3 +7,7 @@
 ### Added
 
 - 项目基线：`pyproject.toml`、`uv.lock`、`.gitignore`、`.env.example`、CI、MIT 许可证和文档骨架。
+- 配置系统：`.env` / 环境变量加载、必填与可选分离、范围和跨字段校验、中文错误信息。
+- 领域异常树与退出码（配置 3、文档 4、向量化 5、向量库 6、LLM 7）。
+- 统一日志配置：只写 stderr，支持 DEBUG 到 ERROR 分级，`--verbose` 开启 DEBUG。
+- 共享数据模型与完整的 `.env.example` 注释。
