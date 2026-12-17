@@ -84,6 +84,24 @@ def _progress_context(enabled: bool) -> Iterator[ProgressCallback | None]:
         yield callback
 
 
+def _emit_json(payload: dict[str, Any], stream: Any | None = None) -> None:
+    """输出单个 JSON 对象。重定向/管道时固定写 UTF-8，避免 Windows 默认编码破坏 JSON。"""
+    target = stream if stream is not None else sys.stdout
+    text = json.dumps(payload, ensure_ascii=False)
+    if getattr(target, "isatty", lambda: False)():
+        target.write(text + "\n")
+        target.flush()
+        return
+    buffer = getattr(target, "buffer", None)
+    if buffer is not None:
+        target.flush()
+        buffer.write((text + "\n").encode("utf-8"))
+        buffer.flush()
+    else:
+        target.write(text + "\n")
+        target.flush()
+
+
 def _emit_error(command: str, json_output: bool, error_type: str, message: str) -> None:
     if json_output:
         payload = {
@@ -92,7 +110,7 @@ def _emit_error(command: str, json_output: bool, error_type: str, message: str) 
             "error_type": error_type,
             "message": message,
         }
-        typer.echo(json.dumps(payload, ensure_ascii=False))
+        _emit_json(payload)
     else:
         typer.echo(f"错误：{message}", err=True)
 
@@ -245,7 +263,7 @@ def _run_ingest(paths: list[Path], *, rebuild: bool, json_output: bool) -> None:
     with _progress_context(show_progress) as progress:
         report = pipeline.ingest(paths, rebuild=rebuild, progress=progress)
     if json_output:
-        typer.echo(json.dumps(_ingest_payload(report, settings), ensure_ascii=False))
+        _emit_json(_ingest_payload(report, settings))
     else:
         _print_ingest(report, settings)
 
@@ -281,7 +299,7 @@ def _run_ask(question: str, *, top_k: int | None, json_output: bool) -> None:
     pipeline = build_pipeline(settings, need_llm=True)
     answer = pipeline.ask(question, top_k=top_k)
     if json_output:
-        typer.echo(json.dumps(_ask_payload(question.strip(), answer), ensure_ascii=False))
+        _emit_json(_ask_payload(question.strip(), answer))
     else:
         _print_answer(answer)
 
@@ -315,7 +333,7 @@ def _run_status(*, json_output: bool) -> None:
             "chunk_count": manifest.chunk_count if manifest else None,
             "document_count": manifest.document_count if manifest else None,
         }
-        typer.echo(json.dumps(payload, ensure_ascii=False))
+        _emit_json(payload)
         return
 
     if manifest is None:
