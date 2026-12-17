@@ -2,25 +2,269 @@
 
 用于学习大模型应用开发的 Python + FAISS 命令行 RAG 文档问答工具。
 
-> 当前处于开发阶段：完整安装、配置与用法文档将在 0.1.0 发布时补齐。
+它不用 LangChain / LlamaIndex，而是把 RAG 拆成可独立测试的模块：文档加载 → 文本切分 → 本地 Embedding → FAISS 向量库 → 检索与阈值过滤 → 提示词模板 → OpenAI 兼容 LLM → CLI。
 
-## 快速使用（开发版）
+一期支持：TXT / Markdown 递归加载、增量入库（新增/修改/删除/未变跳过）、FAISS 持久化与校验、本地 BGE 中文向量模型、OpenAI 兼容聊天接口、`ingest / ask / status` 命令、JSON 输出、离线单元测试与 CI。二期候选见 [ROADMAP.md](ROADMAP.md)，本期不实现。
+
+## 快速开始
+
+以下命令都在项目根目录执行。
+
+### 1. 安装环境
+
+需要 [uv](https://docs.astral.sh/uv/)，Python 3.12 由 uv 按 `.python-version` 自动准备；`uv.lock` 锁定全部依赖。
 
 ```bash
-cp .env.example .env          # 填入 LLM_API_KEY / LLM_BASE_URL / LLM_MODEL
+uv sync --extra dev
+```
+
+### 2. 配置
+
+```bash
+cp .env.example .env
+```
+
+Windows PowerShell 可用 `Copy-Item .env.example .env`。然后在 `.env` 中填写 LLM 配置：
+
+```dotenv
+LLM_API_KEY=你的密钥
+LLM_BASE_URL=https://api.deepseek.com/v1
+LLM_MODEL=deepseek-chat
+```
+
+`LLM_BASE_URL` 可接 DeepSeek、通义千问、SiliconFlow、OpenAI，也可以指向本机 Ollama 的 `http://127.0.0.1:11434/v1`（此时 `LLM_API_KEY` 填任意非空值，例如 `ollama`）。`ingest` 和 `status` 不需要 LLM 密钥；只有 `ask` 会检查 `LLM_API_KEY` 与 `LLM_MODEL`。
+
+### 3. 入库、查看、提问
+
+```bash
 uv run local-rag ingest examples/corpus --rebuild
 uv run local-rag status
 uv run local-rag ask "RAG 的典型流程是什么？"
 ```
 
-完整的安装、配置、排障和风险说明将在 0.1.0 发布时补齐。
+第一次入库会从 Hugging Face 下载 `BAAI/bge-small-zh-v1.5`（约 100 MB）；之后的入库和提问复用本地缓存。第一次 `ask` 会调用你在 `.env` 中配置的 LLM 服务。
 
-## 配置
+也可以使用 `uv run python -m local_rag ...`，效果相同。
 
-复制 `.env.example` 为 `.env` 后按需填写，全部变量及说明见该文件。必填项只有执行 `ask` 时的 `LLM_API_KEY`、`LLM_MODEL`；`ingest` 与 `status` 不需要密钥。配置在启动时校验，取值非法会直接指出对应环境变量。
+## 命令说明
 
-## 文档
+```text
+local-rag [--verbose] <命令> [参数]
+```
+
+- `--verbose` / `-v`：把 DEBUG 级别日志写到 stderr；默认只输出 WARNING 及以上。调试信息不会写到 stdout。
+
+### `ingest`
+
+```bash
+local-rag ingest PATH... [--rebuild] [--json]
+```
+
+- `PATH...`：一个或多个文件/目录；目录递归扫描，只读取 `.txt`、`.md`、`.markdown`。
+- `--rebuild`：不读取旧索引，按本次传入路径全量重建；也用于修复损坏或配置不一致的索引。
+- `--json`：stdout 只输出 JSON；进度条和日志不写入 stdout。
+- 未变文件按内容 SHA-256 跳过，不重复嵌入；修改的文件替换旧片段；目录范围内磁盘上已不存在的旧文件会从索引移除。
+- 单个文件无权限、被占用、超过大小上限、疑似二进制或编码无法识别时跳过并告警，不删除它已有的旧索引；只有本次传入的文件全部不可用时才以文档错误退出。
+- 大批量入库时，若 stderr 是终端且未使用 `--json`，会显示向量生成进度。
+
+### `ask`
+
+```bash
+local-rag ask "问题" [--top-k N] [--json]
+```
+
+- 先检索 `TOP_K`（或 `--top-k`，范围 1–50）个片段，再丢弃低于 `MIN_SIMILARITY` 的片段。
+- 没有片段通过阈值时不调用 LLM，直接回答：`根据已有资料无法回答该问题。`，退出码仍为 0。
+- 有有效片段时，按 `[1] [2] ...` 编号交给模型，并输出答案与参考来源（路径、片段序号、字符范围、相似度）。
+- 提示词位于 `prompts/system.md` 和 `prompts/rag_user.md`，不在代码里硬编码。
+
+### `status`
+
+```bash
+local-rag status [--json]
+```
+
+只读取 `manifest.json`，不加载 embedding 模型、不需要密钥。索引不存在时提示先执行 `ingest`，退出码为 0。
+
+## 配置说明
+
+配置来自环境变量或项目根目录的 `.env`（环境变量优先）。完整带注释模板见 [.env.example](.env.example)；启动时会校验类型、范围和跨字段约束，错误信息会指出对应的环境变量名。
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `LLM_API_KEY` | 空 | **`ask` 必填**。OpenAI 兼容接口密钥；Ollama 可填任意非空值。 |
+| `LLM_BASE_URL` | 空 | 接口地址；留空使用 OpenAI SDK 默认地址。 |
+| `LLM_MODEL` | 空 | **`ask` 必填**。模型名，如 `deepseek-chat`、`qwen-plus`。 |
+| `LLM_TIMEOUT_SECONDS` | `60` | 单次请求超时，1–600 秒。 |
+| `LLM_MAX_RETRIES` | `2` | 超时、连接失败、429 时 SDK 的重试次数，0–10；外层不再重复重试。 |
+| `EMBEDDING_MODEL` | `BAAI/bge-small-zh-v1.5` | 模型名或本地模型目录。 |
+| `EMBEDDING_REVISION` | 空 | 可选，固定模型版本（分支、tag 或 commit）。 |
+| `EMBEDDING_BATCH_SIZE` | `32` | 每批编码条数，1–512；内存不足时调小。 |
+| `EMBEDDING_NORMALIZE` | `true` | `true` 时向量 L2 归一化，内积即余弦相似度；`false` 时保留原向量（内积为点积），需重新校准 `MIN_SIMILARITY`。改这个开关后必须 `--rebuild`。 |
+| `EMBEDDING_DOWNLOAD_TIMEOUT_SECONDS` | `60` | 模型下载/ETag 超时，1–600 秒。 |
+| `EMBEDDING_MAX_RETRIES` | `2` | 模型下载网络错误的重试次数，0–10；本地编码不重试。 |
+| `EMBEDDING_LOCAL_FILES_ONLY` | `false` | `true` 时只用本地缓存、不联网；模型缺失直接报错。 |
+| `HF_HOME` | 空 | Hugging Face 缓存根目录；留空使用标准目录（Windows 为 `%USERPROFILE%\.cache\huggingface`）。 |
+| `HF_ENDPOINT` | 空 | Hugging Face 下载地址；国内可设 `https://hf-mirror.com`。 |
+| `CHUNK_SIZE` | `500` | 片段最大字符数，50–10000。 |
+| `CHUNK_OVERLAP` | `80` | 相邻片段重叠字符数，必须小于 `CHUNK_SIZE`。 |
+| `TOP_K` | `4` | 默认检索候选数，1–50。 |
+| `MIN_SIMILARITY` | `0.3` | 相似度阈值，0–1，按余弦相似度校准；低于阈值的片段被丢弃。 |
+| `PROMPTS_DIR` | `prompts` | 提示词目录，必须包含 `system.md` 和 `rag_user.md`。 |
+| `MAX_FILE_SIZE_MB` | `10` | 单文件大小上限，1–1024；超过则跳过。 |
+| `INDEX_DIR` | `.rag/index` | 索引目录。保持默认时已被 `.gitignore` 忽略；改到别处需自行加入忽略规则。 |
+
+提示词模板用 Python `string.Template` 语法：`rag_user.md` 必须包含 `$context` 和 `$question`，字面 `$` 写成 `$$`；`system.md` 不需要占位符。
+
+## 退出码
+
+| 退出码 | 含义 |
+|---|---|
+| `0` | 成功（包括返回固定兜底话术、`status` 发现索引不存在） |
+| `1` | 未预期错误 |
+| `2` | 命令行用法错误，如 `top_k` 越界、空问题、缺少参数 |
+| `3` | 配置错误（`ConfigError`） |
+| `4` | 文档批次无法处理（`DocumentError`） |
+| `5` | 向量化失败（`EmbeddingError`） |
+| `6` | 索引不存在、损坏或与当前配置不一致（`VectorStoreError`） |
+| `7` | 调用大模型失败（`LLMError` 及其子类） |
+
+`--json` 模式下，领域错误（退出码 3–7）也会在 stdout 输出 JSON，详细堆栈只在 `--verbose` 的 DEBUG 日志中。
+
+## JSON 输出
+
+使用 `--json` 时 stdout 只有一个 JSON 对象，适合脚本处理；日志和进度仍在 stderr 或关闭。
+
+`ingest --json`：
+
+```json
+{
+  "command": "ingest",
+  "status": "ok",
+  "index_dir": ".rag/index",
+  "files": {"added": 2, "updated": 1, "unchanged": 3, "deleted": 1, "skipped": 1},
+  "chunks": {"added": 5, "removed": 2, "total": 10},
+  "skipped_files": [{"path": "broken.bin", "reason": "疑似二进制文件"}]
+}
+```
+
+`ask --json`：
+
+```json
+{
+  "command": "ask",
+  "status": "ok",
+  "question": "RAG 的典型流程是什么？",
+  "answer": "…… [1]",
+  "fallback": false,
+  "sources": [
+    {
+      "index": 1,
+      "source": "examples/corpus/rag_intro.md",
+      "chunk_index": 0,
+      "start_char": 52,
+      "end_char": 340,
+      "score": 0.7123
+    }
+  ]
+}
+```
+
+`status --json` 包含 `exists`、`index_dir`、`schema_version`、`embedding_model`、`dimension`、`normalize_vectors`、`chunk_count`、`document_count`；索引不存在时 `exists=false`，其余清单字段为 `null`。
+
+错误示例：
+
+```json
+{"command": "ask", "status": "error", "error_type": "llm_auth", "message": "API 密钥无效或没有权限（HTTP 401）。请检查 .env 中的 LLM_API_KEY。"}
+```
+
+`error_type` 取值包括 `config`、`document`、`embedding`、`vector_store`、`llm`、`llm_auth`、`llm_quota`、`llm_model_not_found`、`llm_timeout`、`llm_connection`、`usage`、`internal`。
+
+## 索引与增量规则
+
+默认索引目录 `.rag/index/`（不提交到 git）包含：
+
+```text
+.rag/index/
+├── index.faiss       # IndexFlatIP，行号与 chunks.jsonl 对齐
+├── vectors.npy       # 与行号对齐的向量，用于删除/更新后重建索引
+├── chunks.jsonl      # 片段 ID、来源、序号、字符范围、文本
+├── documents.json    # 来源 → SHA-256、大小、mtime、chunk ID 列表
+└── manifest.json     # schema 版本、模型名、维度、归一化设置、片段/文档数
+```
+
+| 情况 | 行为 |
+|---|---|
+| 新文件 | 切分、嵌入、写入 |
+| 内容未变（SHA-256 相同） | 跳过，不重新嵌入；仅修改时间变化不算修改 |
+| 内容变化 | 只重新切分和嵌入该文件，替换它的全部旧片段；改成空白内容会移除旧片段 |
+| 文件被删除 | 仅在本次传入的**目录**范围内、且磁盘上确实不存在时，移除对应文档和片段 |
+| 文件仍在但读取失败 | 跳过并告警，保留它已有的旧索引，不视为删除 |
+| `--rebuild` | 忽略旧索引，按本次输入全量重建；损坏的索引也能这样恢复 |
+
+加载索引时会校验文件完整性、schema 版本、embedding 模型、归一化设置、维度、片段/向量/索引数量以及文档与片段的引用关系。任一不一致都会提示执行 `ingest --rebuild`。
+
+**一期限制**：没有跨文件事务，写入采用临时文件替换、清单最后写入；写入中途被中断可能留下不一致文件，下次加载会校验报错并引导重建。**不支持并发写入**，同一时间只运行一个 `ingest`。
+
+## 常见排障
+
+- **模型下载失败或很慢**：首次需要从 Hugging Face 下载模型。可在 `.env` 设置 `HF_ENDPOINT=https://hf-mirror.com`、调大 `EMBEDDING_DOWNLOAD_TIMEOUT_SECONDS` 与 `EMBEDDING_MAX_RETRIES`；也可以手动把模型放到本地目录，将 `EMBEDDING_MODEL` 指向该目录。离线环境可先把缓存准备好，再设 `EMBEDDING_LOCAL_FILES_ONLY=true`。需要固定版本时设置 `EMBEDDING_REVISION`。
+- **缓存损坏**：模型加载报“缓存可能损坏”时，清理 `HF_HOME` 对应缓存（或 `%USERPROFILE%\.cache\huggingface`）后重试，或改用本地模型目录。
+- **索引损坏 / 模型不一致 / 改了归一化开关**：报错信息会包含 `ingest --rebuild`；用原来的文档范围重新全量入库即可。不要手动混用不同模型或 `EMBEDDING_NORMALIZE` 设置的索引文件。
+- **401 / 403（`llm_auth`）**：检查 `.env` 中的 `LLM_API_KEY` 是否正确、是否有权限；Ollama 需要任意非空值。
+- **402 或 429 `insufficient_quota`（`llm_quota`）**：服务商账户余额/配额不足。
+- **429（`llm`）**：请求过于频繁，SDK 已按 `LLM_MAX_RETRIES` 重试过；稍后再试或降低调用频率。
+- **404（`llm_model_not_found`）**：检查 `LLM_MODEL` 和 `LLM_BASE_URL` 是否匹配对应服务商。
+- **超时 / 连接失败（`llm_timeout` / `llm_connection`）**：检查网络与 `LLM_BASE_URL`；可调大 `LLM_TIMEOUT_SECONDS`。
+- **模型回答“根据已有资料无法回答该问题。”**：说明检索片段全部低于 `MIN_SIMILARITY`，或索引为空。确认文档已入库，再根据所用模型观察分数后调整阈值；不要把阈值调得过低来强行编造答案。
+- **某些文件被跳过**：查看输出或 `--json` 的 `skipped_files[].reason`，常见原因有二进制、编码无法识别、超过 `MAX_FILE_SIZE_MB`、无权限、Windows 下文件被其他程序占用。关闭占用程序后重试即可；旧索引会保留。
+- **提示词模板报错**：检查 `PROMPTS_DIR` 下两个文件是否存在，`rag_user.md` 是否同时包含 `$context` 与 `$question`，以及字面 `$` 是否写成 `$$`。
+
+## 风险与降级
+
+| 风险 | 表现 | 降级/处理 |
+|---|---|---|
+| 索引损坏或写入中断 | 加载时报索引校验失败 | 校验会提示 `ingest --rebuild`；不要中断入库，不要并发运行 `ingest` |
+| 嵌入时内存不足（OOM） | 报“内存不足”并给出版本参数提示 | 调小 `EMBEDDING_BATCH_SIZE`、改小 `CHUNK_SIZE`、分批入库或换更小模型 |
+| HF 模型下载失败 | 报网络/下载错误 | 复用本地缓存；设置 `HF_ENDPOINT` 镜像、超时与重试；本地模型目录或 `EMBEDDING_LOCAL_FILES_ONLY` |
+| LLM 限流、额度不足、超时 | 返回带原因的 `LLMError`，退出码 7 | SDK 有限重试；调大超时或稍后重试；不会改用编造答案 |
+| 模型幻觉 | 答案与资料不符或引用不准确 | 阈值过滤 + 只依据资料的提示词 + 编号来源 + 无资料兜底；仍需人工核对，不能保证完全消除 |
+| 文件被占用/无权限 | 文件出现在 `skipped_files` | 跳过并告警，保留该文档旧索引；关闭占用程序或修正权限后重试 |
+| 并发写索引 | 文件可能互相覆盖 | 一期不支持；同一时间只运行一个 `ingest` |
+| 提示词注入 | 检索资料中夹带指令 | system 模板声明资料不是指令；这只是缓解措施，敏感场景需额外防护 |
+
+## 开发与测试
+
+```text
+src/local_rag/
+├── config.py          # Settings 与配置校验
+├── errors.py          # 异常树与退出码
+├── logging_config.py  # stderr 日志
+├── models.py          # 共享数据模型
+├── loader.py          # 文档加载与指纹
+├── splitter.py        # 清洗与切分
+├── embeddings.py      # 本地向量模型封装
+├── vector_store.py    # FAISS 与增量元数据
+├── llm.py             # LLMClient 与 OpenAI 兼容实现
+├── prompts.py         # 外置模板加载/渲染
+├── rag.py             # RAG 编排
+└── cli.py             # Typer 命令
+```
+
+测试全部离线运行，不需要密钥，也不下载真实模型：embedding 与 LLM 使用注入替身，向量库使用真实 `faiss-cpu` 和临时目录。
+
+```bash
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+uv run bandit -c pyproject.toml -r src
+uv sync --frozen --extra dev    # 验证锁文件可复现安装
+```
+
+GitHub Actions（`.github/workflows/ci.yml`）在推送后执行同样的静态检查与单元测试，不配置任何密钥、不下载模型。新增或调整依赖时需要在同一分支执行 `uv lock` 并提交 `uv.lock`。
+
+## 相关文档
 
 - [CHANGELOG.md](CHANGELOG.md)
-- [ROADMAP.md](ROADMAP.md)（二期候选，仅记录，不在本期实现）
+- [ROADMAP.md](ROADMAP.md)（二期候选，仅记录，不在 0.1.x 实现）
 - [LICENSE](LICENSE)（MIT）

@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-17
+
 ### Added
 
 - 项目基线：`pyproject.toml`、`uv.lock`、`.gitignore`、`.env.example`、CI、MIT 许可证和文档骨架。
@@ -15,7 +17,12 @@
 - 文本切分：清洗零宽/控制字符，按段落、换行、句末标点和空格优先断句，支持 overlap；片段带稳定 ID、来源与字符起止位置。
 - 本地 Embedding：懒加载 SentenceTransformer、HF 标准缓存与本地优先、下载超时/退避重试、`HF_HOME`/`HF_ENDPOINT` 在导入前生效、批量编码与归一化开关、下载/模型/内存错误分类。
 - 向量库：FAISS `IndexFlatIP` + `vectors.npy` + `chunks.jsonl` + `documents.json` + `manifest.json` 持久化；按文档哈希增量新增/更新/删除，重建时忽略损坏索引；加载时校验模型、归一化设置、维度、计数和引用关系，损坏时提示 `ingest --rebuild`；使用字节序列化兼容 Windows 中文路径。
-- 新增 `EMBEDDING_REVISION` 配置以固定模型版本；移除生产代码中的 `assert`，通过 bandit 安全扫描。
 - LLM 客户端：抽象 `LLMClient` 接口与 OpenAI 兼容实现；SDK 鉴权、额度、模型不存在、限流、超时、连接失败逐类映射为中文提示；超时与重试参数透传 SDK，外层不重复重试；调试日志不记录密钥。
 - RAG 流程：增量入库编排（未变复用、修改重嵌、删除清理、跳过保护）、批量嵌入与进度回调、相似度阈值过滤、外置提示词模板（`prompts/system.md`、`prompts/rag_user.md`）、编号引用（来源/片段位置/相似度）、无有效资料时返回固定兜底话术且不调用 LLM。
 - CLI：`local-rag ingest / ask / status`，中文 `--help`，全局 `--verbose`，`--json` 结构化输出，分级退出码（3–7），入库批量进度条（stderr，JSON/非 TTY 自动关闭），`python -m local_rag` 入口与示例语料。
+- 离线单元测试、ruff、bandit 与 CI；README、ROADMAP、CHANGELOG 和 MIT 许可证。
+
+### Security
+
+- 模型下载支持通过 `EMBEDDING_REVISION` 固定版本，修复 bandit B615。
+- 生产代码移除 `assert`，修复 bandit B101；调试日志不记录 API 密钥。
