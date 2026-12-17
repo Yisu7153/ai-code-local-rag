@@ -16,3 +16,4 @@
 - 本地 Embedding：懒加载 SentenceTransformer、HF 标准缓存与本地优先、下载超时/退避重试、`HF_HOME`/`HF_ENDPOINT` 在导入前生效、批量编码与归一化开关、下载/模型/内存错误分类。
 - 向量库：FAISS `IndexFlatIP` + `vectors.npy` + `chunks.jsonl` + `documents.json` + `manifest.json` 持久化；按文档哈希增量新增/更新/删除，重建时忽略损坏索引；加载时校验模型、归一化设置、维度、计数和引用关系，损坏时提示 `ingest --rebuild`；使用字节序列化兼容 Windows 中文路径。
 - 新增 `EMBEDDING_REVISION` 配置以固定模型版本；移除生产代码中的 `assert`，通过 bandit 安全扫描。
+- LLM 客户端：抽象 `LLMClient` 接口与 OpenAI 兼容实现；SDK 鉴权、额度、模型不存在、限流、超时、连接失败逐类映射为中文提示；超时与重试参数透传 SDK，外层不重复重试；调试日志不记录密钥。
