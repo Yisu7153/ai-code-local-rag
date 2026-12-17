@@ -14,3 +14,5 @@
 - 文档加载：递归扫描 TXT/Markdown，文件指纹（SHA-256、路径、大小、修改时间），二进制识别，UTF-8/BOM/charset-normalizer 编码兜底，权限、占用与超大文件跳过并给出原因。
 - 文本切分：清洗零宽/控制字符，按段落、换行、句末标点和空格优先断句，支持 overlap；片段带稳定 ID、来源与字符起止位置。
 - 本地 Embedding：懒加载 SentenceTransformer、HF 标准缓存与本地优先、下载超时/退避重试、`HF_HOME`/`HF_ENDPOINT` 在导入前生效、批量编码与归一化开关、下载/模型/内存错误分类。
+- 向量库：FAISS `IndexFlatIP` + `vectors.npy` + `chunks.jsonl` + `documents.json` + `manifest.json` 持久化；按文档哈希增量新增/更新/删除，重建时忽略损坏索引；加载时校验模型、归一化设置、维度、计数和引用关系，损坏时提示 `ingest --rebuild`；使用字节序列化兼容 Windows 中文路径。
+- 新增 `EMBEDDING_REVISION` 配置以固定模型版本；移除生产代码中的 `assert`，通过 bandit 安全扫描。

@@ -37,11 +37,17 @@ def _default_model_loader(model_name_or_path: str, *, local_files_only: bool) ->
     return SentenceTransformer(model_name_or_path, local_files_only=local_files_only)
 
 
-def _make_default_downloader(timeout_seconds: float) -> Downloader:
+def _make_default_downloader(timeout_seconds: float, revision: str | None) -> Downloader:
     def download(repo_id: str) -> str:
         from huggingface_hub import snapshot_download
 
-        return str(snapshot_download(repo_id=repo_id, etag_timeout=timeout_seconds))
+        return str(
+            snapshot_download(
+                repo_id=repo_id,
+                revision=revision,
+                etag_timeout=timeout_seconds,
+            )
+        )
 
     return download
 
@@ -113,7 +119,8 @@ class SentenceTransformerEmbedder:
         self._settings = settings
         self._model_loader = model_loader or _default_model_loader
         self._downloader = downloader or _make_default_downloader(
-            settings.embedding_download_timeout_seconds
+            settings.embedding_download_timeout_seconds,
+            settings.embedding_revision,
         )
         self._sleep = sleep or time.sleep
         self._environ = environ if environ is not None else os.environ
@@ -148,13 +155,11 @@ class SentenceTransformerEmbedder:
         model_name = self._settings.embedding_model
         retries = self._settings.embedding_max_retries
         attempts = retries + 1
-        last_error: BaseException | None = None
 
         for attempt in range(attempts):
             try:
                 return self._downloader(model_name)
             except Exception as exc:
-                last_error = exc
                 kind = _classify_download_error(exc)
                 if kind == "model":
                     raise EmbeddingError(
@@ -167,7 +172,10 @@ class SentenceTransformerEmbedder:
                         "请检查网络、代理或 HF_ENDPOINT 镜像配置。"
                     ) from exc
                 if attempt >= attempts - 1:
-                    break
+                    raise EmbeddingError(
+                        f"下载模型失败（已重试 {retries} 次）：{_error_text(exc)}。"
+                        "请检查网络或代理；可设置 HF_ENDPOINT=https://hf-mirror.com 使用镜像。"
+                    ) from exc
                 delay = min(0.5 * (2**attempt), 8.0)
                 logger.warning(
                     "下载模型失败（第 %d/%d 次）：%s；%.1f 秒后重试",
@@ -178,11 +186,7 @@ class SentenceTransformerEmbedder:
                 )
                 self._sleep(delay)
 
-        assert last_error is not None
-        raise EmbeddingError(
-            f"下载模型失败（已重试 {retries} 次）：{_error_text(last_error)}。"
-            "请检查网络或代理；可设置 HF_ENDPOINT=https://hf-mirror.com 使用镜像。"
-        ) from last_error
+        raise EmbeddingError("下载模型失败：未知原因。请检查网络或 HF_ENDPOINT 镜像配置。")
 
     def _load_model(self) -> Any:
         settings = self._settings
