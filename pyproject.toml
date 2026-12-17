@@ -27,7 +27,7 @@ dependencies = [
 dev = [
     "pytest",
     "pytest-cov",
-    "httpx",
+    "httpx2",
     "ruff",
     "bandit[toml]",
 ]
