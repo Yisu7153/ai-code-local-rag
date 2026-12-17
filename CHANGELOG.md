@@ -11,3 +11,4 @@
 - 领域异常树与退出码（配置 3、文档 4、向量化 5、向量库 6、LLM 7）。
 - 统一日志配置：只写 stderr，支持 DEBUG 到 ERROR 分级，`--verbose` 开启 DEBUG。
 - 共享数据模型与完整的 `.env.example` 注释。
+- 文档加载：递归扫描 TXT/Markdown，文件指纹（SHA-256、路径、大小、修改时间），二进制识别，UTF-8/BOM/charset-normalizer 编码兜底，权限、占用与超大文件跳过并给出原因。
