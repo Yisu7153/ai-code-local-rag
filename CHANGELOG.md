@@ -12,3 +12,4 @@
 - 统一日志配置：只写 stderr，支持 DEBUG 到 ERROR 分级，`--verbose` 开启 DEBUG。
 - 共享数据模型与完整的 `.env.example` 注释。
 - 文档加载：递归扫描 TXT/Markdown，文件指纹（SHA-256、路径、大小、修改时间），二进制识别，UTF-8/BOM/charset-normalizer 编码兜底，权限、占用与超大文件跳过并给出原因。
+- 文本切分：清洗零宽/控制字符，按段落、换行、句末标点和空格优先断句，支持 overlap；片段带稳定 ID、来源与字符起止位置。
