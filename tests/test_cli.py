@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import logging
 from collections.abc import Iterator
@@ -450,3 +451,51 @@ def test_json_mode_keeps_stdout_clean_with_verbose_flag(
     assert result.exit_code == 0
     payload = json.loads(result.stdout)
     assert payload["status"] == "ok"
+
+
+class _RedirectedStdout:
+    def __init__(self) -> None:
+        self.buffer = io.BytesIO()
+        self.text_parts: list[str] = []
+
+    def isatty(self) -> bool:
+        return False
+
+    def flush(self) -> None:
+        pass
+
+    def write(self, text: str) -> None:
+        self.text_parts.append(text)
+
+
+class _TtyStdout:
+    def __init__(self) -> None:
+        self.text_parts: list[str] = []
+
+    def isatty(self) -> bool:
+        return True
+
+    def flush(self) -> None:
+        pass
+
+    def write(self, text: str) -> None:
+        self.text_parts.append(text)
+
+
+def test_emit_json_writes_utf8_when_stdout_is_redirected() -> None:
+    stream = _RedirectedStdout()
+
+    cli._emit_json({"message": "中文内容"}, stream=stream)
+
+    raw = stream.buffer.getvalue()
+    assert stream.text_parts == []
+    assert json.loads(raw.decode("utf-8")) == {"message": "中文内容"}
+    assert "中文内容".encode() in raw
+
+
+def test_emit_json_writes_text_when_stdout_is_a_tty() -> None:
+    stream = _TtyStdout()
+
+    cli._emit_json({"message": "中文内容"}, stream=stream)
+
+    assert "".join(stream.text_parts) == '{"message": "中文内容"}\n'

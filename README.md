@@ -133,7 +133,7 @@ local-rag status [--json]
 
 ## JSON 输出
 
-使用 `--json` 时 stdout 只有一个 JSON 对象，适合脚本处理；日志和进度仍在 stderr 或关闭。
+使用 `--json` 时 stdout 只有一个 JSON 对象，适合脚本处理；日志和进度仍在 stderr 或关闭。输出到文件或管道时 JSON 固定使用 UTF-8 编码，不受 Windows 默认代码页影响。
 
 `ingest --json`：
 
