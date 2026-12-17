@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-code-local-rag"
+version = "0.1.0"
+description = "A small command-line RAG tool for learning LLM application development."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "ai-code-local-rag contributors" }]
+dependencies = [
+    "faiss-cpu",
+    "numpy",
+    "sentence-transformers",
+    "huggingface-hub",
+    "charset-normalizer",
+    "openai",
+    "pydantic-settings",
+    "typer",
+    "rich",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-cov",
+    "httpx",
+    "ruff",
+    "bandit[toml]",
+]
+
+[project.scripts]
+local-rag = "local_rag.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.bandit]
+exclude_dirs = ["tests"]
