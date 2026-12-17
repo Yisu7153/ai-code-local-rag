@@ -32,6 +32,7 @@ class Settings(BaseSettings):
 
     # Embedding
     embedding_model: str = "BAAI/bge-small-zh-v1.5"
+    embedding_revision: str | None = None
     embedding_batch_size: int = Field(default=32, ge=1, le=512)
     embedding_normalize: bool = True
     embedding_download_timeout_seconds: int = Field(default=60, ge=1, le=600)
@@ -58,7 +59,7 @@ class Settings(BaseSettings):
             return ""
         return value.strip() if isinstance(value, str) else value
 
-    @field_validator("llm_base_url", "hf_endpoint", "hf_home", mode="before")
+    @field_validator("llm_base_url", "hf_endpoint", "hf_home", "embedding_revision", mode="before")
     @classmethod
     def _blank_to_none(cls, value: object) -> object:
         if value is None:

@@ -377,6 +377,29 @@ def test_model_load_failure_after_download_is_reported() -> None:
     assert "缓存可能损坏" in message
 
 
+def test_default_downloader_passes_revision_and_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def fake_snapshot_download(**kwargs: Any) -> str:
+        calls.append(kwargs)
+        return "snapshots/pinned"
+
+    monkeypatch.setattr("huggingface_hub.snapshot_download", fake_snapshot_download)
+    loader = FakeLoader(FakeModel(), cache_miss=True)
+    embedder = SentenceTransformerEmbedder(
+        _settings(embedding_revision="commit-abc123", embedding_download_timeout_seconds=15),
+        model_loader=loader,
+        environ={},
+    )
+
+    embedder.embed_documents(["内容"])
+
+    assert calls == [{"repo_id": MODEL_NAME, "revision": "commit-abc123", "etag_timeout": 15}]
+    assert loader.calls[-1] == ("snapshots/pinned", True)
+
+
 def test_empty_document_list_does_not_load_model() -> None:
     loader = FakeLoader()
     embedder = SentenceTransformerEmbedder(
