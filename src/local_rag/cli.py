@@ -19,7 +19,7 @@ from .embeddings import SentenceTransformerEmbedder
 from .errors import RAGError
 from .llm import OpenAICompatibleLLM
 from .logging_config import configure_logging
-from .models import IngestReport, RAGAnswer
+from .models import Citation, IngestReport, RAGAnswer
 from .rag import ProgressCallback, RAGPipeline
 from .vector_store import FaissVectorStore
 
@@ -177,6 +177,22 @@ def _ingest_payload(report: IngestReport, settings: Settings) -> dict[str, Any]:
     }
 
 
+def _source_payload(source: Citation) -> dict[str, Any]:
+    return {
+        "index": source.index,
+        "source": source.source,
+        "chunk_index": source.chunk_index,
+        "start_char": source.start_char,
+        "end_char": source.end_char,
+        "score": source.score,
+    }
+
+
+def _cited_sources(answer: RAGAnswer) -> list[Citation]:
+    by_index = {source.index: source for source in answer.sources}
+    return [by_index[index] for index in answer.cited_indices if index in by_index]
+
+
 def _ask_payload(question: str, answer: RAGAnswer) -> dict[str, Any]:
     return {
         "command": "ask",
@@ -184,31 +200,28 @@ def _ask_payload(question: str, answer: RAGAnswer) -> dict[str, Any]:
         "question": question,
         "answer": answer.answer,
         "fallback": answer.fallback,
-        "sources": [
-            {
-                "index": source.index,
-                "source": source.source,
-                "chunk_index": source.chunk_index,
-                "start_char": source.start_char,
-                "end_char": source.end_char,
-                "score": source.score,
-            }
-            for source in answer.sources
-        ],
+        "sources": [_source_payload(source) for source in answer.sources],
+        "cited_sources": [_source_payload(source) for source in _cited_sources(answer)],
     }
 
 
 def _print_answer(answer: RAGAnswer) -> None:
     typer.echo(answer.answer)
-    if answer.sources:
+    if not answer.sources:
+        return
+    cited = _cited_sources(answer)
+    if not cited:
         typer.echo("")
-        typer.echo("参考来源：")
-        for source in answer.sources:
-            typer.echo(
-                f"[{source.index}] {source.source}"
-                f"（片段 {source.chunk_index}，字符 {source.start_char}-{source.end_char}），"
-                f"相似度 {source.score:.4f}"
-            )
+        typer.echo("注意：模型回答未标注有效的引用编号，未列出参考来源。")
+        return
+    typer.echo("")
+    typer.echo("参考来源：")
+    for source in cited:
+        typer.echo(
+            f"[{source.index}] {source.source}"
+            f"（片段 {source.chunk_index}，字符 {source.start_char}-{source.end_char}），"
+            f"相似度 {source.score:.4f}"
+        )
 
 
 @app.callback()

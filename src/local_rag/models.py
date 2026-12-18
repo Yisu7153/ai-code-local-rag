@@ -66,6 +66,7 @@ class RAGAnswer:
     answer: str
     sources: list[Citation] = field(default_factory=list)
     fallback: bool = False
+    cited_indices: tuple[int, ...] = ()
 
 
 @dataclass(slots=True)

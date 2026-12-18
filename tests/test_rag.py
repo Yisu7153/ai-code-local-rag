@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import math
 import os
 from collections.abc import Sequence
@@ -17,7 +18,11 @@ from local_rag.errors import (
     VectorStoreError,
 )
 from local_rag.models import RAGAnswer
-from local_rag.rag import NO_RELEVANT_CONTEXT_ANSWER, RAGPipeline
+from local_rag.rag import (
+    NO_RELEVANT_CONTEXT_ANSWER,
+    RAGPipeline,
+    extract_citation_indices,
+)
 from local_rag.vector_store import INDEX_FILE, FaissVectorStore
 from tests.conftest import FakeLLM
 
@@ -428,6 +433,58 @@ def test_default_top_k_8_recalls_more_docs_for_mixed_question_and_can_be_overrid
         "docs/d1.txt",
         "docs/d2.txt",
     ]
+
+
+def test_extract_citation_indices_supports_variants_and_deduplicates() -> None:
+    text = "结论 [2][1]，重复 [2]，全角 【3】，方括号 ［4］。"
+
+    assert extract_citation_indices(text) == [2, 1, 3, 4]
+
+
+def test_answer_citations_are_validated_and_out_of_range_are_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = _settings(tmp_path)
+    embedder = ControlledEmbedder(
+        {
+            "alpha": [1.0, 0.0],
+            "beta": [0.9, 0.4358899],
+            "混合问题": [1.0, 0.0],
+        }
+    )
+    pipeline, _ = _pipeline(
+        settings,
+        embedder,
+        llm=FakeLLM(answer="综合 [2]，另见 [9] 与重复 [2]。"),
+    )
+    docs = tmp_path / "docs"
+    _write(docs / "a.txt", "alpha")
+    _write(docs / "b.txt", "beta")
+    pipeline.ingest([docs])
+    caplog.set_level(logging.WARNING, logger="local_rag.rag")
+
+    answer = pipeline.ask("混合问题")
+
+    assert [source.source for source in answer.sources] == ["docs/a.txt", "docs/b.txt"]
+    assert answer.cited_indices == (2,)
+    assert "[9]" in caplog.text
+    assert "不存在" in caplog.text
+
+
+def test_answer_without_citations_has_empty_cited_indices(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    embedder = ControlledEmbedder({"alpha": [1.0, 0.0], "问题": [1.0, 0.0]})
+    pipeline, _ = _pipeline(
+        settings,
+        embedder,
+        llm=FakeLLM(answer="没有标注引用的回答"),
+    )
+    pipeline.ingest([_write(tmp_path / "a.txt", "alpha")])
+
+    answer = pipeline.ask("问题")
+
+    assert len(answer.sources) == 1
+    assert answer.cited_indices == ()
 
 
 def test_missing_index_raises_vector_store_error_without_embedding(tmp_path: Path) -> None:

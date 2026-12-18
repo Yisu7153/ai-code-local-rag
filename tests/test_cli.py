@@ -72,6 +72,7 @@ def _default_answer() -> RAGAnswer:
         answer="答案 [1]",
         sources=[Citation(1, "docs/a.txt", 0, 0, 5, 0.91)],
         fallback=False,
+        cited_indices=(1,),
     )
 
 
@@ -237,6 +238,57 @@ def test_ingest_domain_error_human_and_json(
     }
 
 
+def test_ask_human_output_lists_only_cited_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings(tmp_path)
+    answer = RAGAnswer(
+        answer="只引用第二个来源 [2]",
+        sources=[
+            Citation(1, "docs/a.txt", 0, 0, 5, 0.91),
+            Citation(2, "docs/b.txt", 1, 10, 20, 0.82),
+        ],
+        fallback=False,
+        cited_indices=(2,),
+    )
+    _install(monkeypatch, settings, FakePipeline(answer=answer))
+
+    human = runner.invoke(cli.app, ["ask", "问题"])
+    assert human.exit_code == 0
+    assert "[2] docs/b.txt（片段 1，字符 10-20），相似度 0.8200" in human.stdout
+    assert "docs/a.txt" not in human.stdout
+
+    as_json = runner.invoke(cli.app, ["ask", "问题", "--json"])
+    assert as_json.exit_code == 0
+    payload = json.loads(as_json.stdout)
+    assert [source["index"] for source in payload["sources"]] == [1, 2]
+    assert [source["index"] for source in payload["cited_sources"]] == [2]
+
+
+def test_ask_human_output_warns_when_model_cites_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings(tmp_path)
+    answer = RAGAnswer(
+        answer="没有标注引用的回答",
+        sources=[Citation(1, "docs/a.txt", 0, 0, 5, 0.91)],
+        fallback=False,
+        cited_indices=(),
+    )
+    _install(monkeypatch, settings, FakePipeline(answer=answer))
+
+    human = runner.invoke(cli.app, ["ask", "问题"])
+    assert human.exit_code == 0
+    assert "未标注有效的引用编号" in human.stdout
+    assert "参考来源：" not in human.stdout
+
+    as_json = runner.invoke(cli.app, ["ask", "问题", "--json"])
+    assert as_json.exit_code == 0
+    payload = json.loads(as_json.stdout)
+    assert len(payload["sources"]) == 1
+    assert payload["cited_sources"] == []
+
+
 def test_ask_human_output_includes_answer_and_sources(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -270,6 +322,16 @@ def test_ask_json_with_top_k(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         "answer": "答案 [1]",
         "fallback": False,
         "sources": [
+            {
+                "index": 1,
+                "source": "docs/a.txt",
+                "chunk_index": 0,
+                "start_char": 0,
+                "end_char": 5,
+                "score": 0.91,
+            }
+        ],
+        "cited_sources": [
             {
                 "index": 1,
                 "source": "docs/a.txt",
