@@ -73,7 +73,7 @@ local-rag ingest PATH... [--rebuild] [--json]
 local-rag ask "问题" [--top-k N] [--json]
 ```
 
-- 先检索 `TOP_K`（默认 8，或 `--top-k` 临时覆盖，范围 1–50）个片段，再丢弃低于 `MIN_SIMILARITY` 的片段。
+- 先按 `TOP_K × 3`（上限 50）多取一些候选，丢弃低于 `MIN_SIMILARITY` 的片段，再做候选去重与每文档数量限制：同一文档的相邻片段优先只保留分数更高的一个；若多样化候选不足，再按分数用相邻片段补齐。`TOP_K` 默认 8，可用 `--top-k` 临时覆盖（范围 1–50）；`MAX_CHUNKS_PER_DOC` 默认 3，设为 0 表示不限制每文档数量。
 - 没有片段通过阈值时不调用 LLM，直接回答：`根据已有资料无法回答该问题。`，退出码仍为 0。
 - 有有效片段时，按 `[1] [2] ...` 编号交给模型；终端只列出答案实际引用的来源（保留原编号），并用 `--verbose` 日志提示越界引用。模型完全没有标注引用时终端会给出提示；`--json` 中 `sources` 保留全部候选，`cited_sources` 只包含被引用的来源。
 - 提示词位于 `prompts/system.md` 和 `prompts/rag_user.md`，不在代码里硬编码。
@@ -108,7 +108,8 @@ local-rag status [--json]
 | `HF_ENDPOINT` | 空 | Hugging Face 下载地址；国内可设 `https://hf-mirror.com`。 |
 | `CHUNK_SIZE` | `500` | 片段最大字符数，50–10000。 |
 | `CHUNK_OVERLAP` | `80` | 相邻片段重叠字符数，必须小于 `CHUNK_SIZE`。 |
-| `TOP_K` | `8` | 默认检索候选数，1–50；多文档混合问题可适当调大，也可用 `--top-k` 临时覆盖。 |
+| `TOP_K` | `8` | 最终交给模型的候选片段数，1–50；多文档混合问题可适当调大，也可用 `--top-k` 临时覆盖。 |
+| `MAX_CHUNKS_PER_DOC` | `3` | 每个文档最多保留的候选片段数，0–50；`0` 表示不限制。多文档查询时避免同一文档占满候选。 |
 | `MIN_SIMILARITY` | `0.3` | 相似度阈值，0–1，按余弦相似度校准；低于阈值的片段被丢弃。 |
 | `PROMPTS_DIR` | `prompts` | 提示词目录，必须包含 `system.md` 和 `rag_user.md`。 |
 | `MAX_FILE_SIZE_MB` | `10` | 单文件大小上限，1–1024；超过则跳过。 |

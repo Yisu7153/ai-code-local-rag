@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 NO_RELEVANT_CONTEXT_ANSWER = "根据已有资料无法回答该问题。"
 MAX_TOP_K = 50
+RETRIEVAL_FETCH_FACTOR = 3
 _CITATION_PATTERN = re.compile(r"[\[【［]\s*(\d+)\s*[\]】］]")
 
 # 进度回调：(stage, completed, total)。当前在 embedding 阶段按批触发，stage 固定为 "embed"。
@@ -57,6 +58,52 @@ def extract_citation_indices(answer: str) -> list[int]:
 
 def _fallback_answer() -> RAGAnswer:
     return RAGAnswer(answer=NO_RELEVANT_CONTEXT_ANSWER, sources=[], fallback=True)
+
+
+def select_diverse_chunks(
+    candidates: Sequence[RetrievedChunk],
+    *,
+    limit: int,
+    max_per_doc: int,
+) -> list[RetrievedChunk]:
+    """在候选已按分数降序的前提下，限制每文档数量并优先跳过相邻片段。
+
+    第一轮跳过与已选片段相邻的候选；若候选不足，第二轮再用这些相邻片段补齐，
+    但始终遵守 max_per_doc（0 表示不限制）。这样多文档查询保持多样性，单文档
+    上下文也不会因为去重被不必要地丢掉。
+    """
+    selected: list[RetrievedChunk] = []
+    deferred: list[RetrievedChunk] = []
+    counts: dict[str, int] = {}
+    selected_indices: dict[str, list[int]] = {}
+
+    for item in candidates:
+        source = item.chunk.source
+        if max_per_doc > 0 and counts.get(source, 0) >= max_per_doc:
+            continue
+        existing = selected_indices.get(source, [])
+        if any(abs(item.chunk.chunk_index - index) <= 1 for index in existing):
+            deferred.append(item)
+            continue
+        selected.append(item)
+        counts[source] = counts.get(source, 0) + 1
+        selected_indices.setdefault(source, []).append(item.chunk.chunk_index)
+        if len(selected) >= limit:
+            break
+
+    if len(selected) < limit:
+        for item in deferred:
+            if len(selected) >= limit:
+                break
+            source = item.chunk.source
+            if max_per_doc > 0 and counts.get(source, 0) >= max_per_doc:
+                continue
+            selected.append(item)
+            counts[source] = counts.get(source, 0) + 1
+            selected_indices.setdefault(source, []).append(item.chunk.chunk_index)
+
+    selected.sort(key=lambda item: item.score, reverse=True)
+    return selected
 
 
 def format_context(contexts: Sequence[RetrievedChunk]) -> str:
@@ -313,16 +360,24 @@ class RAGPipeline:
             return _fallback_answer()
 
         query_vector = self._embedder.embed_query(clean_question)
-        retrieved = self._store.search(query_vector, k)
+        fetch_k = min(k * RETRIEVAL_FETCH_FACTOR, MAX_TOP_K)
+        retrieved = self._store.search(query_vector, fetch_k)
         filtered = [item for item in retrieved if item.score >= self._settings.min_similarity]
+        selected = select_diverse_chunks(
+            filtered,
+            limit=k,
+            max_per_doc=self._settings.max_chunks_per_doc,
+        )
         logger.debug(
-            "检索到 %d 个片段，阈值 %.3f 过滤后保留 %d 个",
+            "检索到 %d 个片段，阈值 %.3f 过滤后 %d 个，去重与每文档上限后保留 %d 个",
             len(retrieved),
             self._settings.min_similarity,
             len(filtered),
+            len(selected),
         )
-        if not filtered:
+        if not selected:
             return _fallback_answer()
+        filtered = selected
 
         citations = [
             Citation(
