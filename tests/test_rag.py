@@ -462,7 +462,7 @@ def _multi_chunk_fixture(tmp_path: Path, **settings_overrides: object):
     return settings, pipeline
 
 
-def test_retrieval_diversity_caps_per_document_and_prefers_non_adjacent_chunks(
+def test_retrieval_diversity_caps_per_document_and_keeps_top_chunks(
     tmp_path: Path,
 ) -> None:
     settings, pipeline = _multi_chunk_fixture(tmp_path, top_k=8)
@@ -472,18 +472,16 @@ def test_retrieval_diversity_caps_per_document_and_prefers_non_adjacent_chunks(
     assert settings.max_chunks_per_doc == 3
     assert [(source.source, source.chunk_index) for source in answer.sources] == [
         ("docs/a.txt", 0),
+        ("docs/a.txt", 1),
         ("docs/a.txt", 2),
-        ("docs/a.txt", 4),
         ("docs/b.txt", 0),
+        ("docs/b.txt", 1),
         ("docs/b.txt", 2),
-        ("docs/b.txt", 4),
     ]
 
 
-def test_zero_max_chunks_per_doc_disables_cap_but_keeps_adjacent_dedup(
-    tmp_path: Path,
-) -> None:
-    _, pipeline = _multi_chunk_fixture(tmp_path, top_k=8, max_chunks_per_doc=0)
+def test_zero_max_chunks_per_doc_disables_cap(tmp_path: Path) -> None:
+    _, pipeline = _multi_chunk_fixture(tmp_path, top_k=12, max_chunks_per_doc=0)
 
     answer = pipeline.ask("跨文档问题")
 
@@ -491,21 +489,20 @@ def test_zero_max_chunks_per_doc_disables_cap_but_keeps_adjacent_dedup(
     for source in answer.sources:
         by_source.setdefault(source.source, []).append(source.chunk_index)
     assert by_source == {
-        "docs/a.txt": [0, 2, 4, 6, 8],
-        "docs/b.txt": [0, 2, 4],
+        "docs/a.txt": list(range(10)),
+        "docs/b.txt": [0, 1],
     }
 
 
-def test_adjacent_chunks_are_restored_when_diverse_candidates_are_insufficient(
-    tmp_path: Path,
-) -> None:
+def test_sections_adjacent_to_intro_are_not_dropped(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
-    table_text = "| A | B |\n| --- | --- |\n| 1 | 2 |"
-    document_text = "# 标题\n\n" + table_text
+    first_section = "# 第一节\n\n第一部分内容。"
+    second_section = "# 第二节\n\n第二部分内容。"
+    document_text = first_section + "\n\n" + second_section
     embedder = ControlledEmbedder(
         {
-            "# 标题": [1.0, 0.0],
-            table_text: [0.9, 0.4358899],
+            first_section: [1.0, 0.0],
+            second_section: [0.9, 0.4358899],
             "问题": [1.0, 0.0],
         }
     )
@@ -593,11 +590,12 @@ def test_format_context_includes_heading_when_present() -> None:
 def test_markdown_chunks_carry_heading_into_citations(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     table_text = "| A | B |\n| --- | --- |\n| 1 | 2 |"
-    document_text = "# 标题\n\n" + table_text
+    second_section = "## 第二节\n\n说明文本。"
+    document_text = "# 标题\n\n" + table_text + "\n\n" + second_section
     embedder = ControlledEmbedder(
         {
-            "# 标题": [1.0, 0.0],
-            table_text: [0.9, 0.4358899],
+            table_text: [1.0, 0.0],
+            second_section: [0.9, 0.4358899],
             "问题": [1.0, 0.0],
         }
     )
@@ -606,7 +604,7 @@ def test_markdown_chunks_carry_heading_into_citations(tmp_path: Path) -> None:
 
     answer = pipeline.ask("问题")
 
-    assert [source.heading for source in answer.sources] == ["标题", "标题"]
+    assert [source.heading for source in answer.sources] == ["标题", "标题 > 第二节"]
     assert answer.cited_indices == (2,)
 
 

@@ -26,6 +26,7 @@ _PARAGRAPH_SEP = "\n\n"
 _MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
 _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
 _TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
+_HORIZONTAL_RULE_RE = re.compile(r"^(?:-{3,}|\*{3,}|_{3,})$")
 _FENCE_PREFIXES = ("```", "~~~")
 
 
@@ -211,6 +212,17 @@ def _split_clean_text(
     return spans
 
 
+def _is_heading_only(chunk_text: str) -> bool:
+    """判断片段是否只包含 Markdown 标题或分隔线（没有可检索正文）。"""
+    lines = [line.strip() for line in chunk_text.splitlines() if line.strip()]
+    if not lines:
+        return True
+    return all(
+        _HEADING_RE.match(line) is not None or _HORIZONTAL_RULE_RE.match(line) is not None
+        for line in lines
+    )
+
+
 def _split_markdown_text(
     text: str,
     *,
@@ -252,11 +264,14 @@ def _split_markdown_text(
             if next_table is not None:
                 candidates.append(next_table)
             boundary = min(candidates) if candidates else None
-            search_end = boundary if boundary is not None else max_end
-            raw_end = _find_break(text, start, search_end)
-            if boundary is not None and raw_end >= boundary:
+            if boundary is not None:
+                # 当前窗口内出现下一个标题/表格起点时，直接在该边界切分；
+                # 不调用 _find_break 提前断开，也不让 overlap 跨过结构边界，
+                # 否则下一个片段会反复止于同一边界并退化成碎片。
                 raw_end = boundary
                 forced_next = boundary
+            else:
+                raw_end = _find_break(text, start, max_end)
 
         raw_end = min(raw_end, length)
         end = raw_end
@@ -265,7 +280,9 @@ def _split_markdown_text(
         if end <= start:
             end = min(start + 1, length)
 
-        spans.append((start, end, text[start:end], heading))
+        chunk_text = text[start:end]
+        if not _is_heading_only(chunk_text):
+            spans.append((start, end, chunk_text, heading))
         if raw_end >= length:
             break
         if forced_next is not None:

@@ -66,43 +66,24 @@ def select_diverse_chunks(
     limit: int,
     max_per_doc: int,
 ) -> list[RetrievedChunk]:
-    """在候选已按分数降序的前提下，限制每文档数量并优先跳过相邻片段。
+    """在候选已按分数降序的前提下，按每文档数量上限筛选。
 
-    第一轮跳过与已选片段相邻的候选；若候选不足，第二轮再用这些相邻片段补齐，
-    但始终遵守 max_per_doc（0 表示不限制）。这样多文档查询保持多样性，单文档
-    上下文也不会因为去重被不必要地丢掉。
+    不按 chunk_index 相邻关系跳过候选：结构感知切分后，相邻片段通常是不同章节、
+    表格或标题下的要点，跳过会把关键证据误删；多文档多样性由 max_per_doc 控制
+    （0 表示不限制）。
     """
     selected: list[RetrievedChunk] = []
-    deferred: list[RetrievedChunk] = []
     counts: dict[str, int] = {}
-    selected_indices: dict[str, list[int]] = {}
 
     for item in candidates:
         source = item.chunk.source
         if max_per_doc > 0 and counts.get(source, 0) >= max_per_doc:
             continue
-        existing = selected_indices.get(source, [])
-        if any(abs(item.chunk.chunk_index - index) <= 1 for index in existing):
-            deferred.append(item)
-            continue
         selected.append(item)
         counts[source] = counts.get(source, 0) + 1
-        selected_indices.setdefault(source, []).append(item.chunk.chunk_index)
         if len(selected) >= limit:
             break
 
-    if len(selected) < limit:
-        for item in deferred:
-            if len(selected) >= limit:
-                break
-            source = item.chunk.source
-            if max_per_doc > 0 and counts.get(source, 0) >= max_per_doc:
-                continue
-            selected.append(item)
-            counts[source] = counts.get(source, 0) + 1
-            selected_indices.setdefault(source, []).append(item.chunk.chunk_index)
-
-    selected.sort(key=lambda item: item.score, reverse=True)
     return selected
 
 
