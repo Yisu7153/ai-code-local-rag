@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 检索默认 `TOP_K` 从 4 调整为 8，多文档混合查询可召回更多候选片段；`ask(question, top_k=...)` 与 `--top-k` 仍可临时覆盖默认配置。
+
 ### Fixed
 
 - Windows 下 `--json` 重定向到文件或管道时固定按 UTF-8 输出，避免系统默认代码页（如 GBK）导致 JSON 无法被脚本按 UTF-8 解析。

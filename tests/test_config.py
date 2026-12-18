@@ -16,7 +16,7 @@ def test_defaults_do_not_require_llm() -> None:
     assert settings.llm_base_url is None
     assert settings.chunk_size == 500
     assert settings.chunk_overlap == 80
-    assert settings.top_k == 4
+    assert settings.top_k == 8
     assert settings.min_similarity == pytest.approx(0.3)
     assert settings.embedding_model == "BAAI/bge-small-zh-v1.5"
     assert settings.embedding_normalize is True
