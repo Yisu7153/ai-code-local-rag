@@ -185,6 +185,7 @@ def _source_payload(source: Citation) -> dict[str, Any]:
         "start_char": source.start_char,
         "end_char": source.end_char,
         "score": source.score,
+        "heading": source.heading,
     }
 
 
@@ -217,10 +218,11 @@ def _print_answer(answer: RAGAnswer) -> None:
     typer.echo("")
     typer.echo("参考来源：")
     for source in cited:
+        heading_suffix = f"；标题：{source.heading}" if source.heading else ""
         typer.echo(
             f"[{source.index}] {source.source}"
-            f"（片段 {source.chunk_index}，字符 {source.start_char}-{source.end_char}），"
-            f"相似度 {source.score:.4f}"
+            f"（片段 {source.chunk_index}，字符 {source.start_char}-{source.end_char}"
+            f"{heading_suffix}），相似度 {source.score:.4f}"
         )
 
 

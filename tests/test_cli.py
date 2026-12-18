@@ -329,6 +329,7 @@ def test_ask_json_with_top_k(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
                 "start_char": 0,
                 "end_char": 5,
                 "score": 0.91,
+                "heading": "",
             }
         ],
         "cited_sources": [
@@ -339,6 +340,7 @@ def test_ask_json_with_top_k(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
                 "start_char": 0,
                 "end_char": 5,
                 "score": 0.91,
+                "heading": "",
             }
         ],
     }
@@ -561,3 +563,25 @@ def test_emit_json_writes_text_when_stdout_is_a_tty() -> None:
     cli._emit_json({"message": "中文内容"}, stream=stream)
 
     assert "".join(stream.text_parts) == '{"message": "中文内容"}\n'
+
+
+def test_ask_displays_heading_metadata_when_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings(tmp_path)
+    answer = RAGAnswer(
+        answer="榜单结论 [1]",
+        sources=[Citation(1, "docs/f.md", 0, 0, 20, 0.9, heading="榜单 > 利润")],
+        cited_indices=(1,),
+    )
+    _install(monkeypatch, settings, FakePipeline(answer=answer))
+
+    human = runner.invoke(cli.app, ["ask", "问题"])
+    assert human.exit_code == 0
+    assert "[1] docs/f.md（片段 0，字符 0-20；标题：榜单 > 利润），相似度 0.9000" in human.stdout
+
+    as_json = runner.invoke(cli.app, ["ask", "问题", "--json"])
+    assert as_json.exit_code == 0
+    payload = json.loads(as_json.stdout)
+    assert payload["sources"][0]["heading"] == "榜单 > 利润"
+    assert payload["cited_sources"][0]["heading"] == "榜单 > 利润"

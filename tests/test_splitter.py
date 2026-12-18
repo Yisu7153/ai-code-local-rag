@@ -134,3 +134,82 @@ def test_multiple_documents_keep_their_own_index_and_source() -> None:
 def test_invalid_parameters_raise(chunk_size: int, chunk_overlap: int) -> None:
     with pytest.raises(ValueError):
         split_documents([_doc("内容")], chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+
+
+def test_markdown_headings_split_sections_and_record_heading_path() -> None:
+    text = "# 总览\n概览内容。\n\n## 利润\n利润段落内容。\n\n## 营收\n营收段落内容。"
+    document = _doc(text, "report.md")
+
+    chunks = split_documents([document], chunk_size=1000, chunk_overlap=0)
+
+    assert [chunk.heading for chunk in chunks] == ["总览", "总览 > 利润", "总览 > 营收"]
+    assert chunks[0].text == "# 总览\n概览内容。"
+    assert chunks[1].text.startswith("## 利润")
+    assert chunks[2].text.startswith("## 营收")
+    assert all(chunk.text == text[chunk.start_char : chunk.end_char] for chunk in chunks)
+
+
+def test_markdown_nested_headings_build_full_path() -> None:
+    text = "# A\nA1\n\n## B\nB1\n\n### C\nC1\n\n# D\nD1"
+    document = _doc(text, "nested.md")
+
+    chunks = split_documents([document], chunk_size=1000, chunk_overlap=0)
+
+    assert [chunk.heading for chunk in chunks] == ["A", "A > B", "A > B > C", "D"]
+
+
+def test_markdown_table_is_kept_whole_in_one_chunk() -> None:
+    text = (
+        "# 榜单\n\n| 公司 | 营收 |\n| --- | --- |\n| 甲 | 100 |\n| 乙 | 200 |\n\n## 说明\n\n结束。"
+    )
+    document = _doc(text, "table.md")
+
+    chunks = split_documents([document], chunk_size=200, chunk_overlap=0)
+
+    table_chunks = [chunk for chunk in chunks if "| 公司 |" in chunk.text]
+    assert len(table_chunks) == 1
+    assert "| 甲 | 100 |" in table_chunks[0].text
+    assert "| 乙 | 200 |" in table_chunks[0].text
+    assert table_chunks[0].heading == "榜单"
+    assert all(chunk.text == text[chunk.start_char : chunk.end_char] for chunk in chunks)
+    assert all(len(chunk.text) <= 200 for chunk in chunks)
+
+
+def test_long_markdown_table_splits_at_row_boundaries_without_overlap() -> None:
+    header = "| 公司 | 营收 |\n| --- | --- |\n"
+    rows = [f"| 公司{index:02d} | {index * 1000} |" for index in range(1, 21)]
+    text = "## 数据\n\n" + header + "\n".join(rows)
+    document = _doc(text, "long_table.md")
+
+    chunks = split_documents([document], chunk_size=80, chunk_overlap=10)
+
+    table_chunks = [chunk for chunk in chunks if "|" in chunk.text]
+    assert len(table_chunks) >= 2
+    assert all(chunk.heading == "数据" for chunk in chunks)
+    assert all(len(chunk.text) <= 80 for chunk in chunks)
+    assert all(chunk.text == text[chunk.start_char : chunk.end_char] for chunk in chunks)
+    for row in rows:
+        assert any(row in chunk.text for chunk in chunks), f"行被截断：{row}"
+    row_occurrences = sum(chunk.text.count(rows[0]) for chunk in chunks)
+    assert row_occurrences == 1
+
+
+def test_headings_inside_code_fence_are_ignored() -> None:
+    text = "# 标题\n\n```\n# 不是标题\n```\n\n正文。"
+    document = _doc(text, "fence.md")
+
+    chunks = split_documents([document], chunk_size=500, chunk_overlap=0)
+
+    assert len(chunks) == 1
+    assert chunks[0].heading == "标题"
+    assert "# 不是标题" in chunks[0].text
+
+
+def test_markdown_without_structure_falls_back_to_plain_splitter() -> None:
+    text = "甲" * 120
+    document = _doc(text, "plain.md")
+
+    chunks = split_documents([document], chunk_size=50, chunk_overlap=10)
+
+    assert all(chunk.heading == "" for chunk in chunks)
+    assert all(len(chunk.text) <= 50 for chunk in chunks)

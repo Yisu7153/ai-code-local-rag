@@ -64,10 +64,10 @@ def format_context(contexts: Sequence[RetrievedChunk]) -> str:
     blocks: list[str] = []
     for index, item in enumerate(contexts, start=1):
         chunk = item.chunk
-        blocks.append(
-            f"[{index}] 来源：{chunk.source}"
-            f"（片段 {chunk.chunk_index}，字符 {chunk.start_char}-{chunk.end_char}）\n{chunk.text}"
-        )
+        location = f"片段 {chunk.chunk_index}，字符 {chunk.start_char}-{chunk.end_char}"
+        if chunk.heading:
+            location += f"，标题：{chunk.heading}"
+        blocks.append(f"[{index}] 来源：{chunk.source}（{location}）\n{chunk.text}")
     return "\n\n".join(blocks)
 
 
@@ -332,6 +332,7 @@ class RAGPipeline:
                 start_char=item.chunk.start_char,
                 end_char=item.chunk.end_char,
                 score=item.score,
+                heading=item.chunk.heading,
             )
             for index, item in enumerate(filtered, start=1)
         ]

@@ -121,6 +121,9 @@ def _parse_chunk(raw: object) -> Chunk:
         value = raw[field]
         if type(value) is not int or value < 0:
             raise ValueError(f"片段字段 {field} 类型无效")
+    heading = raw.get("heading", "")
+    if not isinstance(heading, str):
+        raise ValueError("片段字段 heading 类型无效")
     return Chunk(
         id=raw["id"],
         source=raw["source"],
@@ -128,6 +131,7 @@ def _parse_chunk(raw: object) -> Chunk:
         start_char=raw["start_char"],
         end_char=raw["end_char"],
         text=raw["text"],
+        heading=heading,
     )
 
 
@@ -553,6 +557,7 @@ class FaissVectorStore:
                         "start_char": chunk.start_char,
                         "end_char": chunk.end_char,
                         "text": chunk.text,
+                        "heading": chunk.heading,
                     },
                     ensure_ascii=False,
                 )

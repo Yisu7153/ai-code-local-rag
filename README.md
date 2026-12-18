@@ -164,7 +164,8 @@ local-rag status [--json]
       "chunk_index": 0,
       "start_char": 52,
       "end_char": 340,
-      "score": 0.7123
+      "score": 0.7123,
+      "heading": "RAG 简介"
     }
   ],
   "cited_sources": [
@@ -174,7 +175,8 @@ local-rag status [--json]
       "chunk_index": 0,
       "start_char": 52,
       "end_char": 340,
-      "score": 0.7123
+      "score": 0.7123,
+      "heading": "RAG 简介"
     }
   ]
 }
@@ -245,6 +247,8 @@ uv run python scripts/evaluate.py 你的评测集.json --index-dir .rag/playgrou
 | `--rebuild` | 忽略旧索引，按本次输入全量重建；损坏的索引也能这样恢复 |
 
 加载索引时会校验文件完整性、schema 版本、embedding 模型、归一化设置、维度、片段/向量/索引数量以及文档与片段的引用关系。任一不一致都会提示执行 `ingest --rebuild`。
+
+**Markdown 结构感知**：`.md` / `.markdown` 文档会按标题层级分节切分，片段记录标题路径（例如 `榜单 > 利润`），并随引用来源一起展示和写入 `chunks.jsonl`。Markdown 表格整体作为一个片段保留；表格超过 `CHUNK_SIZE` 时按行切分，不截断行，且表格片段之间不重复重叠。旧索引仍可正常加载（`heading` 为空），重新执行 `ingest --rebuild` 后才会应用新的切分规则与标题元数据。
 
 **一期限制**：没有跨文件事务，写入采用临时文件替换、清单最后写入；写入中途被中断可能留下不一致文件，下次加载会校验报错并引导重建。**不支持并发写入**，同一时间只运行一个 `ingest`。
 
