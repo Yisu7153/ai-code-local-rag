@@ -30,6 +30,7 @@ from .models import (
     SkippedFile,
 )
 from .prompts import PromptTemplates, load_prompts
+from .retrieval import rerank_hybrid
 from .splitter import split_documents
 from .vector_store import DocumentUpdate, FaissVectorStore
 
@@ -66,7 +67,7 @@ def select_diverse_chunks(
     limit: int,
     max_per_doc: int,
 ) -> list[RetrievedChunk]:
-    """在候选已按分数降序的前提下，按每文档数量上限筛选。
+    """在候选已按混合相关性排序的前提下，按每文档数量上限筛选。
 
     不按 chunk_index 相邻关系跳过候选：结构感知切分后，相邻片段通常是不同章节、
     表格或标题下的要点，跳过会把关键证据误删；多文档多样性由 max_per_doc 控制
@@ -344,13 +345,14 @@ class RAGPipeline:
         fetch_k = min(k * RETRIEVAL_FETCH_FACTOR, MAX_TOP_K)
         retrieved = self._store.search(query_vector, fetch_k)
         filtered = [item for item in retrieved if item.score >= self._settings.min_similarity]
+        reranked = rerank_hybrid(filtered, clean_question)
         selected = select_diverse_chunks(
-            filtered,
+            reranked,
             limit=k,
             max_per_doc=self._settings.max_chunks_per_doc,
         )
         logger.debug(
-            "检索到 %d 个片段，阈值 %.3f 过滤后 %d 个，去重与每文档上限后保留 %d 个",
+            "检索到 %d 个片段，阈值 %.3f 过滤后 %d 个，混合重排与每文档上限后保留 %d 个",
             len(retrieved),
             self._settings.min_similarity,
             len(filtered),

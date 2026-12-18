@@ -465,7 +465,7 @@ def _multi_chunk_fixture(tmp_path: Path, **settings_overrides: object):
 def test_retrieval_diversity_caps_per_document_and_keeps_top_chunks(
     tmp_path: Path,
 ) -> None:
-    settings, pipeline = _multi_chunk_fixture(tmp_path, top_k=8)
+    settings, pipeline = _multi_chunk_fixture(tmp_path, top_k=8, max_chunks_per_doc=3)
 
     answer = pipeline.ask("跨文档问题")
 
@@ -492,6 +492,29 @@ def test_zero_max_chunks_per_doc_disables_cap(tmp_path: Path) -> None:
         "docs/a.txt": list(range(10)),
         "docs/b.txt": [0, 1],
     }
+
+
+def test_hybrid_rerank_rescues_entity_row_from_large_candidate_pool(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    entity_text = "| 15 | 阿里巴巴 | 144,169.6 |"
+    mapping: dict[str, list[float]] = {
+        entity_text: [0.5, 0.8660254],
+        "阿里巴巴在财富中国500强排第几": [1.0, 0.0],
+    }
+    docs = tmp_path / "docs"
+    for index, score in enumerate([0.95, 0.93, 0.91, 0.89, 0.87, 0.85, 0.83, 0.81]):
+        text = f"其他企业简介{index}"
+        mapping[text] = [score, math.sqrt(1.0 - score * score)]
+        _write(docs / f"other{index}.txt", text)
+    _write(docs / "entity.txt", entity_text)
+    embedder = ControlledEmbedder(mapping)
+    pipeline, _ = _pipeline(settings, embedder)
+    pipeline.ingest([docs])
+
+    answer = pipeline.ask("阿里巴巴在财富中国500强排第几")
+
+    assert any(source.source == "docs/entity.txt" for source in answer.sources)
+    assert len(answer.sources) == 8
 
 
 def test_sections_adjacent_to_intro_are_not_dropped(tmp_path: Path) -> None:
