@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,11 @@ from local_rag.rag import NO_RELEVANT_CONTEXT_ANSWER
 from local_rag.vector_store import DocumentUpdate, FaissVectorStore
 
 runner = CliRunner()
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI_ESCAPE_RE.sub("", text)
 
 
 @pytest.fixture(autouse=True)
@@ -165,8 +171,13 @@ def test_help_lists_commands_and_options(args: list[str], expected: list[str]) -
     result = runner.invoke(cli.app, args)
 
     assert result.exit_code == 0
+    plain_output = _strip_ansi(result.output)
     for text in expected:
-        assert text in result.output
+        assert text in plain_output
+
+
+def test_strip_ansi_removes_color_sequences() -> None:
+    assert _strip_ansi("\x1b[1m--json\x1b[0m 示例") == "--json 示例"
 
 
 def test_ingest_human_output_does_not_require_llm_key(
