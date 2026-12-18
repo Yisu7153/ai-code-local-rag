@@ -436,6 +436,91 @@ def test_default_top_k_8_recalls_more_docs_for_mixed_question_and_can_be_overrid
     ]
 
 
+def _multi_chunk_fixture(tmp_path: Path, **settings_overrides: object):
+    settings = _settings(tmp_path, **settings_overrides)
+    mapping: dict[str, list[float]] = {}
+    docs = tmp_path / "docs"
+
+    def paragraph(prefix: str, index: int) -> str:
+        return f"{prefix}段落{index:02d}" + "内容" * 16
+
+    a_paragraphs = [paragraph("文档A", index) for index in range(10)]
+    b_paragraphs = [paragraph("文档B", index) for index in range(6)]
+    for index, text in enumerate(a_paragraphs):
+        score = 0.95 - 0.05 * index
+        mapping[text] = [score, math.sqrt(1.0 - score * score)]
+    for index, text in enumerate(b_paragraphs):
+        score = 0.45 - 0.02 * index
+        mapping[text] = [score, math.sqrt(1.0 - score * score)]
+    mapping["跨文档问题"] = [1.0, 0.0]
+
+    _write(docs / "a.txt", "\n\n".join(a_paragraphs))
+    _write(docs / "b.txt", "\n\n".join(b_paragraphs))
+    embedder = ControlledEmbedder(mapping)
+    pipeline, _ = _pipeline(settings, embedder)
+    pipeline.ingest([docs])
+    return settings, pipeline
+
+
+def test_retrieval_diversity_caps_per_document_and_prefers_non_adjacent_chunks(
+    tmp_path: Path,
+) -> None:
+    settings, pipeline = _multi_chunk_fixture(tmp_path, top_k=8)
+
+    answer = pipeline.ask("跨文档问题")
+
+    assert settings.max_chunks_per_doc == 3
+    assert [(source.source, source.chunk_index) for source in answer.sources] == [
+        ("docs/a.txt", 0),
+        ("docs/a.txt", 2),
+        ("docs/a.txt", 4),
+        ("docs/b.txt", 0),
+        ("docs/b.txt", 2),
+        ("docs/b.txt", 4),
+    ]
+
+
+def test_zero_max_chunks_per_doc_disables_cap_but_keeps_adjacent_dedup(
+    tmp_path: Path,
+) -> None:
+    _, pipeline = _multi_chunk_fixture(tmp_path, top_k=8, max_chunks_per_doc=0)
+
+    answer = pipeline.ask("跨文档问题")
+
+    by_source: dict[str, list[int]] = {}
+    for source in answer.sources:
+        by_source.setdefault(source.source, []).append(source.chunk_index)
+    assert by_source == {
+        "docs/a.txt": [0, 2, 4, 6, 8],
+        "docs/b.txt": [0, 2, 4],
+    }
+
+
+def test_adjacent_chunks_are_restored_when_diverse_candidates_are_insufficient(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    table_text = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+    document_text = "# 标题\n\n" + table_text
+    embedder = ControlledEmbedder(
+        {
+            "# 标题": [1.0, 0.0],
+            table_text: [0.9, 0.4358899],
+            "问题": [1.0, 0.0],
+        }
+    )
+    pipeline, _ = _pipeline(settings, embedder, llm=FakeLLM(answer="见第二个片段 [2]"))
+    pipeline.ingest([_write(tmp_path / "docs" / "report.md", document_text)])
+
+    answer = pipeline.ask("问题")
+
+    assert [(source.source, source.chunk_index) for source in answer.sources] == [
+        ("docs/report.md", 0),
+        ("docs/report.md", 1),
+    ]
+    assert answer.cited_indices == (2,)
+
+
 def test_extract_citation_indices_supports_variants_and_deduplicates() -> None:
     text = "结论 [2][1]，重复 [2]，全角 【3】，方括号 ［4］。"
 
