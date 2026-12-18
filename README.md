@@ -190,6 +190,38 @@ local-rag status [--json]
 
 `error_type` 取值包括 `config`、`document`、`embedding`、`vector_store`、`llm`、`llm_auth`、`llm_quota`、`llm_model_not_found`、`llm_timeout`、`llm_connection`、`usage`、`internal`。
 
+## 效果评测
+
+调参前先用固定评测集建立基线。仓库自带示例评测集 [eval/questions.example.json](eval/questions.example.json)，覆盖单文档事实、跨文档混合问题和无答案问题。对已有索引运行（会真实调用 embedding 与 LLM）：
+
+```bash
+uv run python scripts/evaluate.py eval/questions.example.json
+uv run python scripts/evaluate.py eval/questions.example.json --top-k 8 --json
+uv run python scripts/evaluate.py 你的评测集.json --index-dir .rag/playground
+```
+
+评测项格式：
+
+```json
+{
+  "name": "我的语料",
+  "questions": [
+    {
+      "id": "q1",
+      "question": "问题文本",
+      "expected_sources": ["file_a.md", "file_b.md"],
+      "expected_facts": ["关键事实1", "关键事实2"]
+    },
+    {"id": "q2", "question": "资料里没有答案的问题", "answerable": false}
+  ]
+}
+```
+
+- `expected_sources` 用子串匹配来源路径，用于计算 Recall@k、MRR、Hit@1 和引用来源覆盖率。
+- `expected_facts` 忽略空白后做子串匹配，用于计算事实覆盖率；措辞变化较大时请把事实写成短语关键词，或人工复核。
+- 不可回答问题只检查是否走了固定兜底，不计算检索指标。
+- 输出包含逐题明细与汇总（平均 Recall@k、MRR、Hit@1、事实覆盖、引用覆盖率、有效引用率、兜底准确率）；`--json` 输出机器可读报告。
+
 ## 索引与增量规则
 
 默认索引目录 `.rag/index/`（不提交到 git）包含：
@@ -258,8 +290,11 @@ src/local_rag/
 ├── llm.py             # LLMClient 与 OpenAI 兼容实现
 ├── prompts.py         # 外置模板加载/渲染
 ├── rag.py             # RAG 编排
+├── evaluation.py      # 评测指标与报告
 └── cli.py             # Typer 命令
 ```
+
+评测入口位于 `scripts/evaluate.py`，示例评测集位于 `eval/questions.example.json`。
 
 测试全部离线运行，不需要密钥，也不下载真实模型：embedding 与 LLM 使用注入替身，向量库使用真实 `faiss-cpu` 和临时目录。
 
