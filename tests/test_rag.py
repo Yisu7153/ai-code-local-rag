@@ -17,11 +17,12 @@ from local_rag.errors import (
     LLMError,
     VectorStoreError,
 )
-from local_rag.models import RAGAnswer
+from local_rag.models import Chunk, RAGAnswer, RetrievedChunk
 from local_rag.rag import (
     NO_RELEVANT_CONTEXT_ANSWER,
     RAGPipeline,
     extract_citation_indices,
+    format_context,
 )
 from local_rag.vector_store import INDEX_FILE, FaissVectorStore
 from tests.conftest import FakeLLM
@@ -485,6 +486,43 @@ def test_answer_without_citations_has_empty_cited_indices(tmp_path: Path) -> Non
 
     assert len(answer.sources) == 1
     assert answer.cited_indices == ()
+
+
+def test_format_context_includes_heading_when_present() -> None:
+    chunk = Chunk(
+        id="id",
+        source="docs/report.md",
+        chunk_index=1,
+        start_char=10,
+        end_char=30,
+        text="| 公司 | 营收 |",
+        heading="榜单 > 利润",
+    )
+
+    context = format_context([RetrievedChunk(chunk=chunk, score=0.88)])
+
+    assert "[1] 来源：docs/report.md（片段 1，字符 10-30，标题：榜单 > 利润）" in context
+    assert "| 公司 | 营收 |" in context
+
+
+def test_markdown_chunks_carry_heading_into_citations(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    table_text = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+    document_text = "# 标题\n\n" + table_text
+    embedder = ControlledEmbedder(
+        {
+            "# 标题": [1.0, 0.0],
+            table_text: [0.9, 0.4358899],
+            "问题": [1.0, 0.0],
+        }
+    )
+    pipeline, _ = _pipeline(settings, embedder, llm=FakeLLM(answer="见第二个片段 [2]"))
+    pipeline.ingest([_write(tmp_path / "docs" / "report.md", document_text)])
+
+    answer = pipeline.ask("问题")
+
+    assert [source.heading for source in answer.sources] == ["标题", "标题"]
+    assert answer.cited_indices == (2,)
 
 
 def test_missing_index_raises_vector_store_error_without_embedding(tmp_path: Path) -> None:

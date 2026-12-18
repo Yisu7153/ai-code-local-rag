@@ -43,6 +43,7 @@ class Chunk:
     start_char: int
     end_char: int
     text: str
+    heading: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +60,7 @@ class Citation:
     start_char: int
     end_char: int
     score: float
+    heading: str = ""
 
 
 @dataclass(frozen=True, slots=True)

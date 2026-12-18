@@ -425,3 +425,28 @@ def test_invalid_updates_are_rejected(tmp_path: Path) -> None:
         store.search(np.array([1.0, 0.0, 0.0]), top_k=1)
 
     assert set(_new_store(index_dir).existing_documents()) == {"a.txt"}
+
+
+def test_heading_roundtrip_and_legacy_chunk_without_heading(tmp_path: Path) -> None:
+    index_dir = tmp_path / "index"
+    store = _new_store(index_dir)
+    chunk = Chunk("c1", "a.md", 0, 0, 5, "alpha", heading="榜单 > 利润")
+    fingerprint = FileFingerprint("a.md", "sha-a", 5, 1)
+    document = Document("a.md", "alpha", fingerprint)
+    store.apply_changes(
+        [DocumentUpdate(document=document, chunks=[chunk], vectors=np.array([[1.0, 0.0]]))]
+    )
+
+    results = _new_store(index_dir).search(np.array([1.0, 0.0]), top_k=1)
+    assert results[0].chunk.heading == "榜单 > 利润"
+
+    chunks_path = index_dir / CHUNKS_FILE
+    records = [json.loads(line) for line in chunks_path.read_text(encoding="utf-8").splitlines()]
+    records[0].pop("heading")
+    chunks_path.write_text(
+        "\n".join(json.dumps(record, ensure_ascii=False) for record in records) + "\n",
+        encoding="utf-8",
+    )
+
+    legacy = _new_store(index_dir).search(np.array([1.0, 0.0]), top_k=1)
+    assert legacy[0].chunk.heading == ""
