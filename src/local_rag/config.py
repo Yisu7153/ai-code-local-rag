@@ -45,7 +45,7 @@ class Settings(BaseSettings):
     chunk_size: int = Field(default=500, ge=50, le=10000)
     chunk_overlap: int = Field(default=80, ge=0)
     top_k: int = Field(default=8, ge=1, le=50)
-    max_chunks_per_doc: int = Field(default=3, ge=0, le=50)
+    max_chunks_per_doc: int = Field(default=0, ge=0, le=50)
     min_similarity: float = Field(default=0.3, ge=0.0, le=1.0)
     prompts_dir: Path = Path("prompts")
 
