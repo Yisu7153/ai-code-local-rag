@@ -1,0 +1,40 @@
+{
+  "name": "examples-corpus",
+  "questions": [
+    {
+      "id": "rag-flow",
+      "question": "RAG 的典型流程是什么？",
+      "expected_sources": ["rag_intro.md"],
+      "expected_facts": ["切分", "向量", "检索", "生成"]
+    },
+    {
+      "id": "rag-hallucination",
+      "question": "RAG 能完全消除幻觉吗？",
+      "expected_sources": ["rag_intro.md"],
+      "expected_facts": ["不能", "幻觉", "人工"]
+    },
+    {
+      "id": "faiss-ip",
+      "question": "FAISS 的 IndexFlatIP 使用什么作为相似度？",
+      "expected_sources": ["faiss_notes.txt"],
+      "expected_facts": ["内积", "余弦"]
+    },
+    {
+      "id": "faiss-large",
+      "question": "语料很大时 FAISS 可以改用哪些近似索引？",
+      "expected_sources": ["faiss_notes.txt"],
+      "expected_facts": ["IVF", "HNSW"]
+    },
+    {
+      "id": "mixed",
+      "question": "RAG 如何检索相关资料？语料很大时 FAISS 可以改用哪些索引？",
+      "expected_sources": ["rag_intro.md", "faiss_notes.txt"],
+      "expected_facts": ["向量", "FAISS", "IVF", "HNSW"]
+    },
+    {
+      "id": "unanswerable-weather",
+      "question": "今天北京天气怎么样？",
+      "answerable": false
+    }
+  ]
+}
