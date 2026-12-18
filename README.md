@@ -75,7 +75,7 @@ local-rag ask "问题" [--top-k N] [--json]
 
 - 先检索 `TOP_K`（默认 8，或 `--top-k` 临时覆盖，范围 1–50）个片段，再丢弃低于 `MIN_SIMILARITY` 的片段。
 - 没有片段通过阈值时不调用 LLM，直接回答：`根据已有资料无法回答该问题。`，退出码仍为 0。
-- 有有效片段时，按 `[1] [2] ...` 编号交给模型，并输出答案与参考来源（路径、片段序号、字符范围、相似度）。
+- 有有效片段时，按 `[1] [2] ...` 编号交给模型；终端只列出答案实际引用的来源（保留原编号），并用 `--verbose` 日志提示越界引用。模型完全没有标注引用时终端会给出提示；`--json` 中 `sources` 保留全部候选，`cited_sources` 只包含被引用的来源。
 - 提示词位于 `prompts/system.md` 和 `prompts/rag_user.md`，不在代码里硬编码。
 
 ### `status`
@@ -158,6 +158,16 @@ local-rag status [--json]
   "answer": "…… [1]",
   "fallback": false,
   "sources": [
+    {
+      "index": 1,
+      "source": "examples/corpus/rag_intro.md",
+      "chunk_index": 0,
+      "start_char": 52,
+      "end_char": 340,
+      "score": 0.7123
+    }
+  ],
+  "cited_sources": [
     {
       "index": 1,
       "source": "examples/corpus/rag_intro.md",

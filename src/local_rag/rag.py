@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -36,9 +37,22 @@ logger = logging.getLogger(__name__)
 
 NO_RELEVANT_CONTEXT_ANSWER = "根据已有资料无法回答该问题。"
 MAX_TOP_K = 50
+_CITATION_PATTERN = re.compile(r"[\[【［]\s*(\d+)\s*[\]】］]")
 
 # 进度回调：(stage, completed, total)。当前在 embedding 阶段按批触发，stage 固定为 "embed"。
 ProgressCallback = Callable[[str, int, int], None]
+
+
+def extract_citation_indices(answer: str) -> list[int]:
+    """按出现顺序提取答案中的引用编号（支持 [1]、【1】、［1］），去重。"""
+    indices: list[int] = []
+    seen: set[int] = set()
+    for match in _CITATION_PATTERN.finditer(answer):
+        index = int(match.group(1))
+        if index not in seen:
+            seen.add(index)
+            indices.append(index)
+    return indices
 
 
 def _fallback_answer() -> RAGAnswer:
@@ -323,4 +337,18 @@ class RAGPipeline:
         ]
         system, user = prompts.render(context=format_context(filtered), question=clean_question)
         answer = self._llm.generate(system, user)
-        return RAGAnswer(answer=answer, sources=citations, fallback=False)
+        cited = extract_citation_indices(answer)
+        valid_indices = tuple(sorted(i for i in set(cited) if 1 <= i <= len(citations)))
+        invalid_indices = sorted(i for i in set(cited) if not 1 <= i <= len(citations))
+        if invalid_indices:
+            logger.warning(
+                "模型回答引用了不存在的来源编号：%s（候选共 %d 个）",
+                "、".join(f"[{index}]" for index in invalid_indices),
+                len(citations),
+            )
+        return RAGAnswer(
+            answer=answer,
+            sources=citations,
+            fallback=False,
+            cited_indices=valid_indices,
+        )
