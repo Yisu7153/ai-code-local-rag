@@ -4,7 +4,7 @@
 
 它不用 LangChain / LlamaIndex，而是把 RAG 拆成可独立测试的模块：文档加载 → 文本切分 → 本地 Embedding → FAISS 向量库 → 检索与阈值过滤 → 提示词模板 → OpenAI 兼容 LLM → CLI。
 
-一期支持：TXT / Markdown 递归加载、增量入库（新增/修改/删除/未变跳过）、FAISS 持久化与校验、本地 BGE 中文向量模型、OpenAI 兼容聊天接口、`ingest / ask / status` 命令、JSON 输出、离线单元测试与 CI。二期候选见 [ROADMAP.md](ROADMAP.md)，本期不实现。
+当前版本支持：TXT / Markdown 递归加载、Markdown 标题与表格感知切分、增量入库（新增/修改/删除/未变跳过）、FAISS 持久化与校验、本地 BGE 中文向量模型、OpenAI 兼容聊天接口、检索去重与每文档候选上限、引用校验与来源过滤、`ingest / ask / status` 命令、JSON 输出、效果评测脚本、离线单元测试与 CI。后续方向见 [ROADMAP.md](ROADMAP.md)，当前版本不实现。
 
 ## 快速开始
 
@@ -284,6 +284,8 @@ uv run python scripts/evaluate.py 你的评测集.json --index-dir .rag/playgrou
 
 ```text
 src/local_rag/
+├── __init__.py        # 版本号
+├── __main__.py        # python -m local_rag 入口
 ├── config.py          # Settings 与配置校验
 ├── errors.py          # 异常树与退出码
 ├── logging_config.py  # stderr 日志
@@ -316,5 +318,5 @@ GitHub Actions（`.github/workflows/ci.yml`）在推送后执行同样的静态�
 ## 相关文档
 
 - [CHANGELOG.md](CHANGELOG.md)
-- [ROADMAP.md](ROADMAP.md)（二期候选，仅记录，不在 0.1.x 实现）
+- [ROADMAP.md](ROADMAP.md)（后续候选，仅记录，当前版本不实现）
 - [LICENSE](LICENSE)（MIT）

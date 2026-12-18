@@ -4,13 +4,19 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18
+
+### Added
+
+- 效果评测：新增 `local_rag.evaluation` 与 `scripts/evaluate.py`，支持固定评测集计算 Recall@k、MRR、Hit@1、事实覆盖、引用来源覆盖、有效引用率和兜底准确率；提供 `eval/questions.example.json` 示例集。
+- Markdown 结构感知切分：按标题分节并记录标题路径，表格整块保留、超长表格按行切分；`Chunk`、`Citation`、`chunks.jsonl` 与引用输出新增可选 `heading` 字段，旧索引兼容（缺省为空字符串）。
+- 检索多样性：先按 `TOP_K × 3`（上限 50）扩大候选，再限制每文档最多保留 `MAX_CHUNKS_PER_DOC`（默认 3，0 为不限）个片段并优先跳过相邻片段；多样化候选不足时用相邻片段补齐。
+- 项目一致性测试：校验包版本、`pyproject.toml` 与 `CHANGELOG.md` 对齐，以及 `.env.example` 和 README 覆盖全部配置项。
+
 ### Changed
 
 - 检索默认 `TOP_K` 从 4 调整为 8，多文档混合查询可召回更多候选片段；`ask(question, top_k=...)` 与 `--top-k` 仍可临时覆盖默认配置。
 - 问答引用：解析答案中的 `[n]` 编号并校验范围，终端只展示被引用的来源；模型未标注引用时给出提示；`--json` 新增 `cited_sources`，`sources` 仍保留全部候选；越界引用写入 WARNING 日志。
-- 效果评测：新增 `local_rag.evaluation` 与 `scripts/evaluate.py`，支持固定评测集计算 Recall@k、MRR、Hit@1、事实覆盖、引用来源覆盖、有效引用率和兜底准确率；提供 `eval/questions.example.json` 示例集。
-- Markdown 结构感知切分：按标题分节并记录标题路径，表格整块保留、超长表格按行切分；`Chunk`、`Citation`、`chunks.jsonl` 与引用输出新增可选 `heading` 字段，旧索引兼容（缺省为空字符串）。
-- 检索多样性：先按 `TOP_K × 3`（上限 50）扩大候选，再限制每文档最多保留 `MAX_CHUNKS_PER_DOC`（默认 3，0 为不限）个片段并优先跳过相邻片段；多样化候选不足时用相邻片段补齐。
 
 ### Fixed
 
