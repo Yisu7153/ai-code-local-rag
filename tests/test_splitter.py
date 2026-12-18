@@ -213,3 +213,49 @@ def test_markdown_without_structure_falls_back_to_plain_splitter() -> None:
 
     assert all(chunk.heading == "" for chunk in chunks)
     assert all(len(chunk.text) <= 50 for chunk in chunks)
+
+
+def test_short_markdown_sections_with_overlap_do_not_shrink_into_fragments() -> None:
+    parts = []
+    for index in range(1, 11):
+        parts.append(f"## 第{index}节\n\n" + "本节内容" * 50 + f"标记{index}")
+    text = "\n\n".join(parts)
+
+    chunks = split_documents([_doc(text, "many_sections.md")], chunk_size=500, chunk_overlap=80)
+
+    assert len(chunks) == 10
+    assert [chunk.heading for chunk in chunks] == [f"第{index}节" for index in range(1, 11)]
+    assert [chunk.chunk_index for chunk in chunks] == list(range(10))
+    assert all(len(chunk.text) > 150 for chunk in chunks)
+    assert len({(chunk.start_char, chunk.end_char) for chunk in chunks}) == 10
+    assert len({chunk.text for chunk in chunks}) == 10
+    assert all(chunk.text == text[chunk.start_char : chunk.end_char] for chunk in chunks)
+
+
+def test_heading_directly_before_table_is_not_emitted_as_standalone_chunk() -> None:
+    text = "# 区号表\n\n| 城市 | 区号 |\n| --- | --- |\n| 深圳市 | 0755 |\n"
+
+    chunks = split_documents([_doc(text, "area.md")], chunk_size=500, chunk_overlap=80)
+
+    assert len(chunks) == 1
+    assert chunks[0].heading == "区号表"
+    assert chunks[0].text.startswith("| 城市 | 区号 |")
+    assert "| 深圳市 | 0755 |" in chunks[0].text
+
+
+def test_long_table_with_overlap_has_unique_ranges_and_no_fragments() -> None:
+    rows = [f"| 城市{index:03d} | 0{index:03d} |" for index in range(1, 101)]
+    text = "## 明细\n\n| 城市 | 区号 |\n|---|---|\n" + "\n".join(rows)
+
+    chunks = split_documents([_doc(text, "cities.md")], chunk_size=300, chunk_overlap=80)
+
+    assert len(chunks) >= 2
+    assert all(chunk.heading == "明细" for chunk in chunks)
+    assert all(len(chunk.text) <= 300 for chunk in chunks)
+    assert len({(chunk.start_char, chunk.end_char) for chunk in chunks}) == len(chunks)
+    assert len({chunk.text for chunk in chunks}) == len(chunks)
+    ends = [chunk.end_char for chunk in chunks]
+    assert ends == sorted(ends)
+    assert len(set(ends)) == len(ends)
+    for sample in ("| 城市001 | 0001 |", "| 城市050 | 0050 |", "| 城市100 | 0100 |"):
+        assert any(sample in chunk.text for chunk in chunks)
