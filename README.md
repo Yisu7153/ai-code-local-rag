@@ -73,7 +73,7 @@ local-rag ingest PATH... [--rebuild] [--json]
 local-rag ask "问题" [--top-k N] [--json]
 ```
 
-- 先检索 `TOP_K`（或 `--top-k`，范围 1–50）个片段，再丢弃低于 `MIN_SIMILARITY` 的片段。
+- 先检索 `TOP_K`（默认 8，或 `--top-k` 临时覆盖，范围 1–50）个片段，再丢弃低于 `MIN_SIMILARITY` 的片段。
 - 没有片段通过阈值时不调用 LLM，直接回答：`根据已有资料无法回答该问题。`，退出码仍为 0。
 - 有有效片段时，按 `[1] [2] ...` 编号交给模型，并输出答案与参考来源（路径、片段序号、字符范围、相似度）。
 - 提示词位于 `prompts/system.md` 和 `prompts/rag_user.md`，不在代码里硬编码。
@@ -108,7 +108,7 @@ local-rag status [--json]
 | `HF_ENDPOINT` | 空 | Hugging Face 下载地址；国内可设 `https://hf-mirror.com`。 |
 | `CHUNK_SIZE` | `500` | 片段最大字符数，50–10000。 |
 | `CHUNK_OVERLAP` | `80` | 相邻片段重叠字符数，必须小于 `CHUNK_SIZE`。 |
-| `TOP_K` | `4` | 默认检索候选数，1–50。 |
+| `TOP_K` | `8` | 默认检索候选数，1–50；多文档混合问题可适当调大，也可用 `--top-k` 临时覆盖。 |
 | `MIN_SIMILARITY` | `0.3` | 相似度阈值，0–1，按余弦相似度校准；低于阈值的片段被丢弃。 |
 | `PROMPTS_DIR` | `prompts` | 提示词目录，必须包含 `system.md` 和 `rag_user.md`。 |
 | `MAX_FILE_SIZE_MB` | `10` | 单文件大小上限，1–1024；超过则跳过。 |

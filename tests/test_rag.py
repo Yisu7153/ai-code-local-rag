@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Sequence
 from pathlib import Path
@@ -64,7 +65,6 @@ def _settings(tmp_path: Path, **overrides: object) -> Settings:
         "chunk_size": 50,
         "chunk_overlap": 0,
         "min_similarity": 0.3,
-        "top_k": 4,
         "embedding_batch_size": 2,
     }
     values.update(overrides)
@@ -388,6 +388,46 @@ def test_top_k_override_and_argument_validation(tmp_path: Path) -> None:
         pipeline.ask("query", top_k=51)
     with pytest.raises(ValueError, match="问题不能为空"):
         pipeline.ask("   ")
+
+
+def test_default_top_k_8_recalls_more_docs_for_mixed_question_and_can_be_overridden(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    assert settings.top_k == 8
+    mapping: dict[str, list[float]] = {}
+    docs = tmp_path / "docs"
+    for index in range(10):
+        score = 0.95 - 0.05 * index
+        mapping[f"doc{index}"] = [score, math.sqrt(1.0 - score * score)]
+        _write(docs / f"d{index}.txt", f"doc{index}")
+    mapping["混合问题"] = [1.0, 0.0]
+    embedder = ControlledEmbedder(mapping)
+    pipeline, llm = _pipeline(settings, embedder)
+    pipeline.ingest([docs])
+
+    default_answer = pipeline.ask("混合问题")
+
+    assert len(default_answer.sources) == 8
+    assert [source.index for source in default_answer.sources] == list(range(1, 9))
+    assert [source.source for source in default_answer.sources] == [
+        f"docs/d{index}.txt" for index in range(8)
+    ]
+    default_prompt = llm.calls[-1][1]
+    assert "[8] 来源：docs/d7.txt" in default_prompt
+    assert "docs/d8.txt" not in default_prompt
+
+    expanded = pipeline.ask("混合问题", top_k=10)
+    assert len(expanded.sources) == 10
+    expanded_prompt = llm.calls[-1][1]
+    assert "[10] 来源：docs/d9.txt" in expanded_prompt
+
+    narrowed = pipeline.ask("混合问题", top_k=3)
+    assert [source.source for source in narrowed.sources] == [
+        "docs/d0.txt",
+        "docs/d1.txt",
+        "docs/d2.txt",
+    ]
 
 
 def test_missing_index_raises_vector_store_error_without_embedding(tmp_path: Path) -> None:
