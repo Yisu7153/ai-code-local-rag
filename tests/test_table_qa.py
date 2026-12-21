@@ -119,6 +119,37 @@ def test_detect_intent_ignores_regular_rag_questions(question: str) -> None:
     assert detect_intent(question) is None
 
 
+@pytest.mark.parametrize(
+    ("question", "kind", "group_by"),
+    [
+        (
+            "2026财富世界500强，美国、中国、日本分别上榜多少家企业",
+            "count",
+            True,
+        ),
+        ("2026世界500强中美国、中国、日本分别有几家企业", "count", True),
+        ("2026世界500强中美国、中国、日本企业数量分别是多少", "count", True),
+        ("2026世界500强按国家统计上榜企业数量", "count", True),
+        ("2026世界500强各国分别有多少家企业", "count", True),
+        ("2026世界500强美国、中国、日本企业的利润总额分别是多少", "sum", True),
+        ("2026世界500强美国、中国、日本企业的平均营业收入分别是多少", "avg", True),
+        ("2026世界500强美国、中国、日本分别有哪些企业", "list", True),
+        (
+            "2026世界500强里有哪些中国企业，他们的公司名字和营业收入各是多少",
+            "list",
+            False,
+        ),
+        ("2026世界500强中国企业的营业收入总额是多少", "sum", False),
+    ],
+)
+def test_detect_intent_marks_breakdown_queries(question: str, kind: str, group_by: bool) -> None:
+    intent = detect_intent(question)
+
+    assert intent is not None
+    assert intent.kind == kind
+    assert intent.group_by is group_by
+
+
 def test_table_selection_prefers_full_ranking_over_derived_section() -> None:
     tables = _ranking_tables()
 
@@ -308,3 +339,183 @@ def test_ranking_ignores_unrelated_rag_question() -> None:
 
 def test_generic_who_question_is_not_treated_as_table_list_intent() -> None:
     assert detect_intent("2026年世界杯冠军是谁？") is None
+
+
+def _country_table() -> StructuredTable:
+    return _table(
+        ("排名", "公司名称", "国家/地区", "营业收入(百万美元)", "利润(百万美元)"),
+        [
+            ("1", "美国甲公司", "美国", "500", "50"),
+            ("2", "美国乙公司", "美国", "400", "-30"),
+            ("3", "美国丙公司", "美国", "300", "20"),
+            ("4", "中国甲公司", "中国", "600", "60"),
+            ("5", "中国乙公司", "中国", "200", "40"),
+            ("6", "日本甲公司", "日本", "350", "35"),
+        ],
+        heading="2026 世界500强 > 二、完整榜单（1—500）",
+        source="world.md",
+    )
+
+
+def test_grouped_count_lists_each_country_instead_of_combined_total() -> None:
+    table = _country_table()
+
+    outcome = answer_table_question("2026世界500强，美国、中国、日本分别上榜多少家企业", [table])
+    without_company_word = answer_table_question(
+        "2026世界500强，美国、中国、日本分别有多少家", [table]
+    )
+
+    assert outcome is not None
+    assert outcome.mode == "rule"
+    assert outcome.row_count == 3
+    assert "| 国家/地区 | 企业数 |" in outcome.answer
+    assert "| 美国 | 3 |" in outcome.answer
+    assert "| 中国 | 2 |" in outcome.answer
+    assert "| 日本 | 1 |" in outcome.answer
+    assert "共 3 组，合计 6 条" in outcome.answer
+    assert "符合条件的记录共有 6 条" not in outcome.answer
+    assert without_company_word is not None
+    assert "| 美国 | 3 |" in without_company_word.answer
+    assert "| 中国 | 2 |" in without_company_word.answer
+    assert "| 日本 | 1 |" in without_company_word.answer
+
+
+def test_grouped_sum_and_average_use_grouped_aggregation() -> None:
+    table = _country_table()
+
+    summed = answer_table_question("2026世界500强美国、中国、日本企业的利润总额分别是多少", [table])
+    averaged = answer_table_question(
+        "2026世界500强美国、中国、日本企业的平均营业收入分别是多少", [table]
+    )
+
+    assert summed is not None
+    assert "| 国家/地区 | 利润(百万美元)合计 |" in summed.answer
+    assert "| 中国 | 100 |" in summed.answer
+    assert "| 美国 | 40 |" in summed.answer
+    assert "| 日本 | 35 |" in summed.answer
+    assert averaged is not None
+    assert "| 国家/地区 | 营业收入(百万美元)平均 |" in averaged.answer
+    assert "| 美国 | 400 |" in averaged.answer
+    assert "| 中国 | 400 |" in averaged.answer
+    assert "| 日本 | 350 |" in averaged.answer
+
+
+def test_grouped_count_uses_preaggregated_measure_and_skips_summary_rows() -> None:
+    table = _table(
+        ("国家/地区", "上榜数量", "占比"),
+        [
+            ("美国", "2", "40%"),
+            ("中国", "2", "40%"),
+            ("日本", "1", "20%"),
+            ("合计", "5", "100%"),
+        ],
+        heading="2026 世界500强 > 三、国家/地区分布",
+        source="world.md",
+    )
+
+    outcome = answer_table_question("2026世界500强按国家统计上榜数量", [table])
+    filtered = answer_table_question("2026世界500强美国、中国、日本分别有多少家", [table])
+
+    assert outcome is not None
+    assert "| 国家/地区 | 数量 |" in outcome.answer
+    assert "| 美国 | 2 |" in outcome.answer
+    assert "| 中国 | 2 |" in outcome.answer
+    assert "| 日本 | 1 |" in outcome.answer
+    assert "合计 | 5" not in outcome.answer
+    assert "合计 5 条" in outcome.answer
+    assert filtered is not None
+    assert "| 美国 | 2 |" in filtered.answer
+    assert "| 中国 | 2 |" in filtered.answer
+    assert "| 日本 | 1 |" in filtered.answer
+    assert "合计 5 条" in filtered.answer
+
+
+def test_grouped_count_uses_mentioned_measure_column_for_city_statistics() -> None:
+    table = _table(
+        ("省级行政区", "地级行政区数", "其中地级市", "自治州/地区/盟"),
+        [
+            ("广东省", "21", "21", "0"),
+            ("四川省", "21", "18", "3"),
+        ],
+        heading="全国地级行政区电话区号全表 > 一、各省地级行政区数量",
+        source="cities.md",
+    )
+
+    outcome = answer_table_question("各省分别有多少个地级市", [table])
+
+    assert outcome is not None
+    assert "| 省级行政区 | 数量 |" in outcome.answer
+    assert "| 广东省 | 21 |" in outcome.answer
+    assert "| 四川省 | 18 |" in outcome.answer
+
+
+def test_grouped_count_prefers_full_country_table_over_china_section() -> None:
+    full = _country_table()
+    china_section = _table(
+        ("排名", "公司名称", "营业收入(百万美元)", "利润(百万美元)", "地区"),
+        [
+            ("4", "中国甲公司", "600", "60", "中国大陆/香港"),
+            ("5", "中国乙公司", "200", "40", "中国台湾"),
+        ],
+        heading="2026 世界500强 > 四、中国上榜企业（122 家，含台湾地区）",
+        source="world.md",
+        table_index=1,
+    )
+
+    outcome = answer_table_question("2026世界500强按国家统计上榜企业数量", [full, china_section])
+
+    assert outcome is not None
+    assert "按“国家/地区”分组" in outcome.answer
+    assert "| 美国 | 3 |" in outcome.answer
+    assert "按“地区”分组" not in outcome.answer
+
+
+def test_grouped_max_returns_top_company_per_group() -> None:
+    table = _country_table()
+
+    outcome = answer_table_question(
+        "2026世界500强美国、中国、日本分别利润最高的公司是哪家", [table]
+    )
+
+    assert outcome is not None
+    assert outcome.mode == "rule"
+    assert outcome.row_count == 3
+    assert "| 国家/地区 | 公司名称 | 利润(百万美元) |" in outcome.answer
+    assert "| 美国 | 美国甲公司 | 50 |" in outcome.answer
+    assert "| 中国 | 中国甲公司 | 60 |" in outcome.answer
+    assert "| 日本 | 日本甲公司 | 35 |" in outcome.answer
+    assert "按“国家/地区”分组统计“利润(百万美元)”最高" in outcome.answer
+
+
+def test_grouped_question_with_no_safe_rule_falls_back_to_readonly_sql() -> None:
+    table = _country_table()
+    question = "2026世界500强美国、中国、日本企业分别有哪些"
+    llm = FakeLLM('SELECT "国家/地区", "公司名称" FROM t0 ORDER BY "国家/地区", "排名"')
+
+    without_llm = answer_table_question(question, [table])
+    with_llm = answer_table_question(question, [table], llm=llm)
+
+    assert without_llm is None
+    assert with_llm is not None
+    assert with_llm.mode == "llm"
+    assert "| 国家/地区 | 公司名称 |" in with_llm.answer
+    assert "GROUP BY" in llm.calls[0][0]
+    assert "分别" in llm.calls[0][1]
+
+
+def test_llm_sql_allows_safe_window_functions_for_grouped_top() -> None:
+    table = _country_table()
+    llm = FakeLLM(
+        'SELECT "国家/地区", "公司名称", "营业收入(百万美元)" FROM ('
+        'SELECT "国家/地区", "公司名称", "营业收入(百万美元)", '
+        'ROW_NUMBER() OVER (PARTITION BY "国家/地区" '
+        'ORDER BY "营业收入(百万美元)" DESC) AS rn FROM t0'
+        ') WHERE rn <= 2 ORDER BY "国家/地区", rn'
+    )
+
+    outcome = answer_table_question("2026世界500强美国、中国、日本分别前2名公司", [table], llm=llm)
+
+    assert outcome is not None
+    assert outcome.mode == "llm"
+    assert outcome.row_count == 5
+    assert "| 美国 | 美国甲公司 | 500 |" in outcome.answer
