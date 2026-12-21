@@ -8,6 +8,7 @@ import pytest
 from local_rag.evaluation import (
     EvalQuestion,
     EvalSet,
+    EvaluationReport,
     evaluate_question,
     format_report,
     load_eval_set,
@@ -171,6 +172,138 @@ def test_load_eval_set_from_file(tmp_path: Path) -> None:
     assert eval_set.questions[1].answerable is False
 
 
+def test_unanswerable_question_accepts_explicit_refusal_even_without_fallback() -> None:
+    question = EvalQuestion(id="q", question="无关问题", answerable=False)
+    refused = RAGAnswer(
+        answer="根据已有资料无法回答该问题。资料 [1] 仅包含榜单内容。",
+        sources=[_cite(1, "rank.md")],
+        fallback=False,
+        cited_indices=(1,),
+    )
+    hallucinated = RAGAnswer(
+        answer="天气晴。",
+        sources=[_cite(1, "rank.md")],
+        fallback=False,
+        cited_indices=(1,),
+    )
+
+    assert evaluate_question(question, refused).fallback_correct is True
+    assert evaluate_question(question, hallucinated).fallback_correct is False
+
+
+def test_mode_category_metrics_and_reporting() -> None:
+    eval_set = EvalSet(
+        name="structured-demo",
+        questions=(
+            EvalQuestion(
+                id="enum",
+                question="枚举",
+                expected_sources=("rank.md",),
+                expected_facts=("甲", "乙"),
+                category="enumeration",
+                expected_mode="structured",
+            ),
+            EvalQuestion(
+                id="entity",
+                question="实体",
+                expected_sources=("rank.md",),
+                expected_facts=("甲",),
+                category="entity",
+                expected_mode="rag",
+            ),
+            EvalQuestion(
+                id="none",
+                question="无关",
+                answerable=False,
+                category="unanswerable",
+                expected_mode="rag",
+            ),
+        ),
+    )
+    answers = {
+        "枚举": RAGAnswer(
+            answer="甲、乙 [1]",
+            sources=[_cite(1, "rank.md")],
+            cited_indices=(1,),
+            mode="structured",
+        ),
+        "实体": RAGAnswer(
+            answer="甲 [1]",
+            sources=[_cite(1, "rank.md")],
+            cited_indices=(1,),
+            mode="rag",
+        ),
+        "无关": RAGAnswer(
+            answer="根据已有资料无法回答该问题。",
+            sources=[],
+            fallback=True,
+            mode="rag",
+        ),
+    }
+    report = run_evaluation(StubPipeline(answers), eval_set)
+
+    assert [item.mode for item in report.results] == ["structured", "rag", "rag"]
+    assert [item.mode_correct for item in report.results] == [True, True, True]
+    summary = report.summary()
+    assert summary.expected_mode_accuracy == pytest.approx(1.0)
+    assert summary.category_counts == {"entity": 1, "enumeration": 1, "unanswerable": 1}
+    rendered = format_report(report)
+    assert "分类覆盖：" in rendered
+    assert "enumeration 1" in rendered
+    assert "期望回答模式准确率：100.0%" in rendered
+    assert "模式=structured" in rendered
+    payload = report.to_dict()
+    assert payload["summary"]["category_counts"]["entity"] == 1
+    assert payload["results"][0]["expected_mode"] == "structured"
+
+
+def test_mode_mismatch_is_recorded() -> None:
+    question = EvalQuestion(
+        id="q",
+        question="q",
+        expected_sources=("doc.md",),
+        expected_mode="structured",
+    )
+    answer = RAGAnswer(answer="答案 [1]", sources=[_cite(1, "doc.md")], cited_indices=(1,))
+
+    result = evaluate_question(question, answer)
+    report = EvaluationReport(name="demo", results=[result])
+
+    assert result.mode == "rag"
+    assert result.mode_correct is False
+    assert report.summary().expected_mode_accuracy == pytest.approx(0.0)
+
+
+def test_load_eval_set_reads_category_and_expected_mode(tmp_path: Path) -> None:
+    path = tmp_path / "set.json"
+    path.write_text(
+        json.dumps(
+            {
+                "name": "分类",
+                "questions": [
+                    {
+                        "id": "a",
+                        "question": "枚举问题",
+                        "category": "enumeration",
+                        "expected_sources": ["doc.md"],
+                        "expected_mode": "structured",
+                    },
+                    {"id": "b", "question": "无答案", "answerable": False},
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    eval_set = load_eval_set(path)
+
+    assert eval_set.questions[0].category == "enumeration"
+    assert eval_set.questions[0].expected_mode == "structured"
+    assert eval_set.questions[1].category == ""
+    assert eval_set.questions[1].expected_mode is None
+
+
 def test_repository_example_eval_set_is_valid() -> None:
     eval_set = load_eval_set(
         Path(__file__).resolve().parents[1] / "eval" / "questions.example.json"
@@ -179,6 +312,23 @@ def test_repository_example_eval_set_is_valid() -> None:
     assert eval_set.questions
     assert any(item.answerable for item in eval_set.questions)
     assert any(not item.answerable for item in eval_set.questions)
+    assert any(item.expected_mode == "rag" for item in eval_set.questions)
+
+
+def test_repository_structured_eval_set_and_fixture_cover_required_categories() -> None:
+    root = Path(__file__).resolve().parents[1]
+    eval_set = load_eval_set(root / "eval" / "questions.structured.example.json")
+
+    categories = {item.category for item in eval_set.questions}
+    assert {"enumeration", "statistics", "entity", "unanswerable"} <= categories
+    assert any(item.expected_mode == "structured" for item in eval_set.questions)
+    assert any(item.expected_mode == "rag" for item in eval_set.questions)
+    assert any(not item.answerable for item in eval_set.questions)
+    fixture = root / "eval" / "corpus" / "ranking_demo.md"
+    assert fixture.exists()
+    assert "| 排名 | 公司名称 | 国家/地区 | 营业收入(百万美元) | 利润(百万美元) |" in (
+        fixture.read_text(encoding="utf-8")
+    )
 
 
 @pytest.mark.parametrize(
@@ -195,6 +345,26 @@ def test_repository_example_eval_set_is_valid() -> None:
         {"questions": [{"id": "a", "question": "q", "expected_facts": ["x"], "answerable": "yes"}]},
         {"questions": [{"id": "a", "question": "q"}]},
         {"questions": [{"id": "a", "question": "q", "expected_sources": "doc.md"}]},
+        {
+            "questions": [
+                {
+                    "id": "a",
+                    "question": "q",
+                    "expected_facts": ["x"],
+                    "expected_mode": "sql",
+                }
+            ]
+        },
+        {
+            "questions": [
+                {
+                    "id": "a",
+                    "question": "q",
+                    "expected_facts": ["x"],
+                    "category": 123,
+                }
+            ]
+        },
     ],
 )
 def test_invalid_eval_sets_are_rejected(tmp_path: Path, payload: dict[str, object]) -> None:

@@ -297,6 +297,12 @@ def test_ranking_ignores_unrelated_rag_question() -> None:
 
     ranked = rank_tables("语料很大时 FAISS 可以改用哪些近似索引？", [table], intent)
     outcome = answer_table_question("语料很大时 FAISS 可以改用哪些近似索引？", [table])
+    year_only = answer_table_question("2026年有哪些科技趋势？", [table])
 
     assert ranked == []
     assert outcome is None
+    assert year_only is None
+
+
+def test_generic_who_question_is_not_treated_as_table_list_intent() -> None:
+    assert detect_intent("2026年世界杯冠军是谁？") is None

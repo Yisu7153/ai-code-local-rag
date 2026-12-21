@@ -11,6 +11,8 @@
 - 只读 LLM SQL 兜底：复杂比较、单位换算或分组统计等规则查询无法安全处理时，让 LLM 基于表结构生成单条 `SELECT`/`WITH`；通过 SQLite authorizer 仅放行只读操作与白名单函数，限制 2 秒执行时间和最多 1000 行，校验或执行失败自动回退文本 RAG。
 - 新增配置 `STRUCTURED_QA_ENABLED`（默认 `true`）可整体关闭结构化路由；`ask --json` 新增 `mode` 字段（`rag` / `structured`），`status --json` 新增 `table_count`。
 - 旧索引兼容：缺少 `tables.json` 时结构化路由不生效；执行一次 `ingest --rebuild` 后生成表格数据。
+- 评测体系扩充：`EvalQuestion` 新增可选 `category` 与 `expected_mode`（`rag` / `structured`），报告新增分类覆盖与期望回答模式准确率；无答案问题除固定兜底外也认可模型明确拒答；示例评测集补充枚举、实体与来源覆盖，新增虚构演示语料 `eval/corpus/ranking_demo.md` 与 `eval/questions.structured.example.json`（覆盖枚举、统计、实体、普通事实和无答案问题），并补充对应单元测试。
+- 收紧表格路由相关性阈值并移除过于宽泛的“是谁”意图词，避免仅因年份相同就把无关问题误路由到表格；修复评测演示集的无答案场景。
 
 ### Fixed
 

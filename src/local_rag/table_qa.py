@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RESULT_ROWS = 1000
 MIN_TABLE_SCORE = 3.0
-MIN_TABLE_RAW_SCORE = 1.0
+MIN_TABLE_RAW_SCORE = 2.2
 LLM_TABLE_CANDIDATES = 3
 QUERY_TIMEOUT_SECONDS = 2.0
 
@@ -173,7 +173,6 @@ def detect_intent(question: str) -> TableIntent | None:
             "分别多少",
             "分别列出",
             "都有谁",
-            "是谁",
         )
     ):
         return TableIntent(kind="list")

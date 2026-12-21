@@ -1,0 +1,75 @@
+{
+  "name": "structured-table-demo",
+  "questions": [
+    {
+      "id": "enum-china-companies",
+      "category": "enumeration",
+      "question": "2026 星河 50 强里有哪些中国企业，他们的公司名称和营业收入是多少？",
+      "expected_sources": ["ranking_demo.md"],
+      "expected_facts": ["华星科技", "520,000", "远洋能源", "310,000", "蓝海制造", "150,000", "云帆网络", "90,000"],
+      "expected_mode": "structured"
+    },
+    {
+      "id": "enum-loss-companies",
+      "category": "enumeration",
+      "question": "2026 星河 50 强里利润为负的企业有哪些？",
+      "expected_sources": ["ranking_demo.md"],
+      "expected_facts": ["北风集团", "-12,000"],
+      "expected_mode": "structured"
+    },
+    {
+      "id": "stats-count-china",
+      "category": "statistics",
+      "question": "2026 星河 50 强中中国企业共有多少家？",
+      "expected_sources": ["ranking_demo.md"],
+      "expected_facts": ["共有4条"],
+      "expected_mode": "structured"
+    },
+    {
+      "id": "stats-sum-revenue",
+      "category": "statistics",
+      "question": "2026 星河 50 强中国企业的营业收入合计是多少？",
+      "expected_sources": ["ranking_demo.md"],
+      "expected_facts": ["1,070,000"],
+      "expected_mode": "structured"
+    },
+    {
+      "id": "stats-max-revenue",
+      "category": "statistics",
+      "question": "2026 星河 50 强中营业收入最高的公司是哪家？",
+      "expected_sources": ["ranking_demo.md"],
+      "expected_facts": ["华星科技", "520,000"],
+      "expected_mode": "structured"
+    },
+    {
+      "id": "stats-top-country",
+      "category": "statistics",
+      "question": "2026 星河 50 强中上榜企业数量最多的国家/地区是哪个？",
+      "expected_sources": ["ranking_demo.md"],
+      "expected_facts": ["中国", "4"],
+      "expected_mode": "structured"
+    },
+    {
+      "id": "entity-revenue",
+      "category": "entity",
+      "question": "远洋能源的营业收入是多少？",
+      "expected_sources": ["ranking_demo.md"],
+      "expected_facts": ["远洋能源", "310,000"],
+      "expected_mode": "rag"
+    },
+    {
+      "id": "fact-currency-unit",
+      "category": "fact",
+      "question": "星河 50 强榜单的货币单位是什么？",
+      "expected_sources": ["ranking_demo.md"],
+      "expected_facts": ["百万美元"],
+      "expected_mode": "rag"
+    },
+    {
+      "id": "unanswerable-weather",
+      "category": "unanswerable",
+      "question": "今天北京的天气怎么样？",
+      "answerable": false
+    }
+  ]
+}

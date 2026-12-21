@@ -204,13 +204,27 @@ local-rag status [--json]
 
 ## 效果评测
 
-调参前先用固定评测集建立基线。仓库自带示例评测集 [eval/questions.example.json](eval/questions.example.json)，覆盖单文档事实、跨文档混合问题和无答案问题。对已有索引运行（会真实调用 embedding 与 LLM）：
+调参前先用固定评测集建立基线。仓库自带两套示例评测集：
+
+- [eval/questions.example.json](eval/questions.example.json)：基于 `examples/corpus`，覆盖单文档事实、RAG 步骤枚举、实体查询、跨文档混合问题和无答案问题。
+- [eval/questions.structured.example.json](eval/questions.structured.example.json)：基于虚构演示语料 [eval/corpus/ranking_demo.md](eval/corpus/ranking_demo.md)，覆盖表格枚举、统计（计数/合计/最值/分布）、实体查询、普通事实和无答案问题，并校验期望回答模式 `rag` / `structured`。
+
+对已有索引运行（会真实调用 embedding 与 LLM）：
 
 ```bash
 uv run python scripts/evaluate.py eval/questions.example.json
 uv run python scripts/evaluate.py eval/questions.example.json --top-k 8 --json
 uv run python scripts/evaluate.py 你的评测集.json --index-dir .rag/playground
 ```
+
+要运行结构化演示评测集，可先用独立的索引目录入库演示语料，避免覆盖主索引：
+
+```bash
+INDEX_DIR=.rag/eval-index uv run local-rag ingest eval/corpus --rebuild
+uv run python scripts/evaluate.py eval/questions.structured.example.json --index-dir .rag/eval-index
+```
+
+PowerShell 下把第一行改为 `$env:INDEX_DIR=".rag/eval-index"; uv run local-rag ingest eval/corpus --rebuild`。
 
 评测项格式：
 
@@ -220,19 +234,23 @@ uv run python scripts/evaluate.py 你的评测集.json --index-dir .rag/playgrou
   "questions": [
     {
       "id": "q1",
+      "category": "enumeration",
       "question": "问题文本",
       "expected_sources": ["file_a.md", "file_b.md"],
-      "expected_facts": ["关键事实1", "关键事实2"]
+      "expected_facts": ["关键事实1", "关键事实2"],
+      "expected_mode": "structured"
     },
-    {"id": "q2", "question": "资料里没有答案的问题", "answerable": false}
+    {"id": "q2", "category": "unanswerable", "question": "资料里没有答案的问题", "answerable": false}
   ]
 }
 ```
 
 - `expected_sources` 用子串匹配来源路径，用于计算 Recall@k、MRR、Hit@1 和引用来源覆盖率。
-- `expected_facts` 忽略空白后做子串匹配，用于计算事实覆盖率；措辞变化较大时请把事实写成短语关键词，或人工复核。
-- 不可回答问题只检查是否走了固定兜底，不计算检索指标。
-- 输出包含逐题明细与汇总（平均 Recall@k、MRR、Hit@1、事实覆盖、引用覆盖率、有效引用率、兜底准确率）；`--json` 输出机器可读报告。
+- `expected_facts` 忽略空白后做子串匹配，用于计算事实覆盖率；枚举题把全部条目名称和关键数值都写进 `expected_facts`，即可衡量是否列全；措辞变化较大时请把事实写成短语关键词，或人工复核。
+- `category` 可选（如 `fact`、`enumeration`、`statistics`、`entity`、`multi_doc`、`unanswerable`），用于在报告中展示分类覆盖。
+- `expected_mode` 可选，取值 `rag` 或 `structured`，用于校验问题是否走了期望的回答路径，并汇总为“期望回答模式准确率”。
+- 不可回答问题不计算检索指标，检查是否走了固定兜底，或回答中明确表示“根据已有资料无法回答 / 资料中未提供”等拒答；无答案问题准确率统计两者。
+- 输出包含逐题明细与汇总（平均 Recall@k、MRR、Hit@1、事实覆盖、引用覆盖率、有效引用率、兜底准确率、期望回答模式准确率、分类覆盖）；`--json` 输出机器可读报告。
 
 ## 索引与增量规则
 
