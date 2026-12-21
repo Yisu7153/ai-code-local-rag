@@ -20,6 +20,7 @@ def test_defaults_do_not_require_llm() -> None:
     assert settings.max_chunks_per_doc == 0
     assert settings.min_similarity == pytest.approx(0.3)
     assert settings.structured_qa_enabled is True
+    assert settings.section_expansion_max_chunks == 20
     assert settings.embedding_model == "BAAI/bge-small-zh-v1.5"
     assert settings.embedding_normalize is True
     assert settings.index_dir == Path(".rag/index")
@@ -75,6 +76,8 @@ def test_blank_optional_values_become_none() -> None:
         ({"top_k": 0}, "TOP_K"),
         ({"max_chunks_per_doc": -1}, "MAX_CHUNKS_PER_DOC"),
         ({"max_chunks_per_doc": 51}, "MAX_CHUNKS_PER_DOC"),
+        ({"section_expansion_max_chunks": -1}, "SECTION_EXPANSION_MAX_CHUNKS"),
+        ({"section_expansion_max_chunks": 101}, "SECTION_EXPANSION_MAX_CHUNKS"),
         ({"llm_timeout_seconds": 0}, "LLM_TIMEOUT_SECONDS"),
         ({"llm_max_retries": 11}, "LLM_MAX_RETRIES"),
         ({"embedding_batch_size": 513}, "EMBEDDING_BATCH_SIZE"),

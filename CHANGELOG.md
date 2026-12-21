@@ -13,6 +13,9 @@
 - 旧索引兼容：缺少 `tables.json` 时结构化路由不生效；执行一次 `ingest --rebuild` 后生成表格数据。
 - 评测体系扩充：`EvalQuestion` 新增可选 `category` 与 `expected_mode`（`rag` / `structured`），报告新增分类覆盖与期望回答模式准确率；无答案问题除固定兜底外也认可模型明确拒答；示例评测集补充枚举、实体与来源覆盖，新增虚构演示语料 `eval/corpus/ranking_demo.md` 与 `eval/questions.structured.example.json`（覆盖枚举、统计、实体、普通事实和无答案问题），并补充对应单元测试。
 - 收紧表格路由相关性阈值并移除过于宽泛的“是谁”意图词，避免仅因年份相同就把无关问题误路由到表格；修复评测演示集的无答案场景。
+- 全库混合召回：向量候选之外，新增对全部片段（标题路径参与匹配）的字符 n-gram BM25 召回，并通过 RRF 与向量排名融合，使精确实体/关键词即使在向量 Top-K×3 之外也能被召回；新增 `FaissVectorStore.all_chunks()` 与 `similarities()` 以及 `fuse_rankings()`。
+- 章节展开：对“全部/所有/列出/名单/有哪些/要点/总结”等穷举或总结类问题，自动将排名最高命中 Markdown 小节的同级片段补全到上下文，受新增配置 `SECTION_EXPANSION_MAX_CHUNKS`（默认 20，0 关闭）约束；小节超过预算时优先保留命中片段。
+- 新增 `local_rag.retrieval` 单元测试覆盖全库 BM25、RRF 融合和章节展开，并补充 RAG 管道级召回与展开回归测试。
 
 ### Fixed
 
