@@ -856,6 +856,37 @@ def test_structured_qa_can_be_disabled_to_use_text_rag(tmp_path: Path) -> None:
     assert len(llm.calls) == 1
 
 
+def test_pipeline_answers_grouped_country_breakdown_via_structured_sql(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path, chunk_size=500)
+    table_text = (
+        "| 排名 | 公司名称 | 国家/地区 | 营业收入(百万美元) |\n"
+        "|---:|---|---|---:|\n"
+        "| 1 | 美国甲公司 | 美国 | 500 |\n"
+        "| 2 | 美国乙公司 | 美国 | 400 |\n"
+        "| 3 | 中国甲公司 | 中国 | 300 |\n"
+        "| 4 | 日本甲公司 | 日本 | 200 |"
+    )
+    markdown = "# 2026 世界500强\n\n" + table_text + "\n"
+    embedder = ControlledEmbedder({table_text: [1.0, 0.0]})
+    pipeline, llm = _pipeline(settings, embedder)
+    pipeline.ingest([_write(tmp_path / "docs" / "rank.md", markdown)])
+
+    answer = pipeline.ask("2026世界500强，美国、中国、日本分别上榜多少家企业")
+
+    assert answer.mode == "structured"
+    assert answer.fallback is False
+    assert "| 国家/地区 | 企业数 |" in answer.answer
+    assert "| 美国 | 2 |" in answer.answer
+    assert "| 中国 | 1 |" in answer.answer
+    assert "| 日本 | 1 |" in answer.answer
+    assert "共 3 组，合计 4 条" in answer.answer
+    assert answer.cited_indices == (1,)
+    assert embedder.query_calls == []
+    assert llm.calls == []
+
+
 def test_full_corpus_bm25_rescues_chunk_outside_vector_top_k(tmp_path: Path) -> None:
     settings = _settings(tmp_path, top_k=2, chunk_size=500, min_similarity=0.3)
     question = "阿里巴巴在财富中国500强排第几？"

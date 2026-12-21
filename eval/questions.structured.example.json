@@ -50,6 +50,14 @@
       "expected_mode": "structured"
     },
     {
+      "id": "stats-group-count-by-country",
+      "category": "statistics",
+      "question": "2026 星河 50 强中中国、美国、德国分别上榜多少家企业？",
+      "expected_sources": ["ranking_demo.md"],
+      "expected_facts": ["中国", "4", "美国", "1", "德国", "1"],
+      "expected_mode": "structured"
+    },
+    {
       "id": "entity-revenue",
       "category": "entity",
       "question": "远洋能源的营业收入是多少？",
