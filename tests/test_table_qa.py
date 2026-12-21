@@ -305,6 +305,48 @@ def test_existence_query_answers_yes_or_no_without_dumping_whole_table() -> None
     assert "| 排名 |" not in missing.answer
 
 
+def test_year_context_does_not_trigger_numeric_filter_list() -> None:
+    question = "国网在2026财富世界500强里的排名和营业收入是多少"
+
+    assert detect_intent(question) is None
+    assert answer_table_question(question, _ranking_tables()) is None
+
+
+def test_abbreviated_company_name_matches_by_subsequence() -> None:
+    table = _table(
+        ("排名", "公司名称", "营业收入(百万美元)"),
+        [("83", "中国海洋石油集团有限公司", "120,914.5")],
+        heading="2026 世界500强 > 二、完整榜单（1—500）",
+    )
+
+    outcome = answer_table_question("中国海油是否进入2026世界500强，排名多少", [table])
+
+    assert outcome is not None
+    assert outcome.mode == "rule"
+    assert outcome.row_count == 1
+    assert outcome.answer.startswith("是。")
+    assert "| 排名 | 公司名称 |" in outcome.answer
+    assert "| 83 | 中国海洋石油集团有限公司 |" in outcome.answer
+
+
+def test_top_subset_question_filters_rank_prefix_without_dumping_table() -> None:
+    table = _country_table()
+
+    found = answer_table_question("2026世界500强前4名中有没有中国企业", [table])
+    listed = answer_table_question("2026世界500强前4名中有哪些中国企业", [table])
+    counted = answer_table_question("2026世界500强前4名中中国企业有多少家", [table])
+
+    for outcome in (found, listed):
+        assert outcome is not None
+        assert outcome.mode == "rule"
+        assert outcome.row_count == 1
+        assert "| 4 | 中国甲公司 |" in outcome.answer
+        assert "| 5 | 中国乙公司 |" not in outcome.answer
+        assert "| 1 | 美国甲公司 |" not in outcome.answer
+    assert counted is not None
+    assert "共有 1 条" in counted.answer
+
+
 def test_existence_plus_attribute_lookup_finds_city_and_area_code() -> None:
     city = _table(
         ("序号", "城市", "区号", "类型"),
