@@ -5,13 +5,12 @@
 ## 后续候选
 
 - 文档解析扩展：PDF、Word、OCR
-- Rerank（重排序）
-- 混合检索（关键词 + 向量）
+- Cross-encoder Rerank（精排模型）
 - Ollama / llama.cpp 本地 LLM 适配器
 - 多向量后端
 - 索引压缩与迁移
 - HTTP 服务
 - Web UI
 - 多轮对话记忆
-- RAG 评估脚本
 - 入库任务队列
+- 权限控制与多用户隔离

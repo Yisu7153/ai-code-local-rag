@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     max_chunks_per_doc: int = Field(default=0, ge=0, le=50)
     min_similarity: float = Field(default=0.3, ge=0.0, le=1.0)
     structured_qa_enabled: bool = True
+    section_expansion_max_chunks: int = Field(default=20, ge=0, le=100)
     prompts_dir: Path = Path("prompts")
 
     # 加载与索引

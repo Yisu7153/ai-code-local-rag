@@ -361,6 +361,24 @@ class FaissVectorStore:
         self._load_state()
         return [chunk for chunk in self._chunks if chunk.source == source]
 
+    def all_chunks(self) -> list[Chunk]:
+        """返回全部片段，顺序与内部向量行号一致，用于全库关键词召回。"""
+        self._load_state()
+        return list(self._chunks)
+
+    def similarities(self, query_vector: np.ndarray) -> np.ndarray:
+        """返回查询向量与全部片段的点积（IndexFlatIP 同口径），与 all_chunks 对齐。"""
+        self._load_state()
+        if not self._chunks:
+            return np.empty(0, dtype=np.float32)
+        query = np.asarray(query_vector, dtype=np.float32)
+        if query.ndim != 1 or query.shape[0] != self._manifest.dimension:
+            raise VectorStoreError(
+                f"查询向量维度 {query.shape} 与索引维度 {self._manifest.dimension} 不一致。"
+                "请检查 EMBEDDING_MODEL，或执行 ingest --rebuild 重建索引。"
+            )
+        return np.asarray(self._vectors @ np.ascontiguousarray(query), dtype=np.float32)
+
     def search(self, query_vector: np.ndarray, top_k: int) -> list[RetrievedChunk]:
         if top_k < 1:
             raise ValueError("top_k 必须大于等于 1")

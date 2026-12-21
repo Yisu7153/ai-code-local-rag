@@ -17,13 +17,14 @@ from local_rag.errors import (
     LLMError,
     VectorStoreError,
 )
-from local_rag.models import Chunk, RAGAnswer, RetrievedChunk
+from local_rag.models import Chunk, Document, FileFingerprint, RAGAnswer, RetrievedChunk
 from local_rag.rag import (
     NO_RELEVANT_CONTEXT_ANSWER,
     RAGPipeline,
     extract_citation_indices,
     format_context,
 )
+from local_rag.splitter import split_documents
 from local_rag.vector_store import INDEX_FILE, FaissVectorStore
 from tests.conftest import FakeLLM
 
@@ -853,3 +854,99 @@ def test_structured_qa_can_be_disabled_to_use_text_rag(tmp_path: Path) -> None:
     assert answer.mode == "rag"
     assert embedder.query_calls == [question]
     assert len(llm.calls) == 1
+
+
+def test_full_corpus_bm25_rescues_chunk_outside_vector_top_k(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, top_k=2, chunk_size=500, min_similarity=0.3)
+    question = "阿里巴巴在财富中国500强排第几？"
+    entity_text = "| 15 | 阿里巴巴集团控股有限公司 | 144,169.6 |"
+    entity_score = 0.4
+    mapping: dict[str, list[float]] = {
+        entity_text: [entity_score, math.sqrt(1 - entity_score**2)],
+        question: [1.0, 0.0],
+    }
+    docs = tmp_path / "docs"
+    for index, score in enumerate([0.95, 0.93, 0.91, 0.89, 0.87, 0.85, 0.83, 0.81]):
+        text = f"其他企业简介{index}"
+        mapping[text] = [score, math.sqrt(1 - score * score)]
+        _write(docs / f"other{index}.txt", text)
+    _write(docs / "entity.txt", entity_text)
+    embedder = ControlledEmbedder(mapping)
+    pipeline, _ = _pipeline(settings, embedder)
+    pipeline.ingest([docs])
+
+    answer = pipeline.ask(question)
+
+    assert answer.fallback is False
+    assert len(answer.sources) == 2
+    assert any(source.source == "docs/entity.txt" for source in answer.sources)
+
+
+def _policy_markdown() -> str:
+    paragraphs = [
+        f"第{index}条 报销需要提交发票和审批单。" + "说明内容" * 8 for index in range(1, 6)
+    ]
+    return "# 制度\n\n## 报销要求\n\n" + "\n\n".join(paragraphs) + "\n"
+
+
+def _policy_embedder(
+    markdown: str, *, chunk_size: int, extra_queries: Sequence[str]
+) -> ControlledEmbedder:
+    fingerprint = FileFingerprint("docs/policy.md", "0" * 64, len(markdown), 0)
+    chunks = split_documents(
+        [Document("docs/policy.md", markdown, fingerprint)],
+        chunk_size=chunk_size,
+        chunk_overlap=0,
+    )
+    mapping: dict[str, list[float]] = {}
+    for index, chunk in enumerate(chunks):
+        score = 0.9 if index == 0 else 0.5
+        mapping[chunk.text] = [score, math.sqrt(1 - score * score)]
+    for query in extra_queries:
+        mapping[query] = [1.0, 0.0]
+    return ControlledEmbedder(mapping)
+
+
+def test_exhaustive_question_expands_highest_ranked_section(tmp_path: Path) -> None:
+    markdown = _policy_markdown()
+    exhaustive = "请列出报销要求的全部要点"
+    ordinary = "报销流程是什么"
+    settings = _settings(
+        tmp_path,
+        top_k=1,
+        chunk_size=80,
+        chunk_overlap=0,
+        section_expansion_max_chunks=20,
+    )
+    embedder = _policy_embedder(markdown, chunk_size=80, extra_queries=[exhaustive, ordinary])
+    pipeline, llm = _pipeline(settings, embedder, llm=FakeLLM(answer="见资料 [1]"))
+    pipeline.ingest([_write(tmp_path / "docs" / "policy.md", markdown)])
+
+    expanded = pipeline.ask(exhaustive)
+    normal = pipeline.ask(ordinary)
+
+    assert len(expanded.sources) > 1
+    assert [source.chunk_index for source in expanded.sources] == list(range(len(expanded.sources)))
+    assert all(source.heading == "制度 > 报销要求" for source in expanded.sources)
+    expanded_prompt = llm.calls[0][1]
+    assert "第1条" in expanded_prompt and "第5条" in expanded_prompt
+    assert len(normal.sources) == 1
+
+
+def test_section_expansion_can_be_disabled(tmp_path: Path) -> None:
+    markdown = _policy_markdown()
+    query = "请列出报销要求的全部要点"
+    settings = _settings(
+        tmp_path,
+        top_k=1,
+        chunk_size=80,
+        chunk_overlap=0,
+        section_expansion_max_chunks=0,
+    )
+    embedder = _policy_embedder(markdown, chunk_size=80, extra_queries=[query])
+    pipeline, _ = _pipeline(settings, embedder)
+    pipeline.ingest([_write(tmp_path / "docs" / "policy.md", markdown)])
+
+    answer = pipeline.ask(query)
+
+    assert len(answer.sources) == 1

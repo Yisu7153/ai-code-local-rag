@@ -4,7 +4,7 @@
 
 它不用 LangChain / LlamaIndex，而是把 RAG 拆成可独立测试的模块：文档加载 → 文本切分 → 本地 Embedding → FAISS 向量库 → 检索与阈值过滤 → 提示词模板 → OpenAI 兼容 LLM → CLI。
 
-当前版本支持：TXT / Markdown 递归加载、Markdown 标题与表格感知切分、Markdown 表格结构化抽取与只读 SQL 查询路由（枚举/计数/合计/平均/最值/前 N/排名/筛选）、增量入库（新增/修改/删除/未变跳过）、FAISS 持久化与校验、本地 BGE 中文向量模型、OpenAI 兼容聊天接口、检索去重与每文档候选上限、引用校验与来源过滤、`ingest / ask / status` 命令、JSON 输出、效果评测脚本、离线单元测试与 CI。后续方向见 [ROADMAP.md](ROADMAP.md)，当前版本不实现。
+当前版本支持：TXT / Markdown 递归加载、Markdown 标题与表格感知切分、Markdown 表格结构化抽取与只读 SQL 查询路由（枚举/计数/合计/平均/最值/前 N/排名/筛选）、全库 BM25 + 向量 RRF 混合检索、穷举类问题的章节展开、增量入库（新增/修改/删除/未变跳过）、FAISS 持久化与校验、本地 BGE 中文向量模型、OpenAI 兼容聊天接口、引用校验与来源过滤、`ingest / ask / status` 命令、JSON 输出、效果评测脚本、离线单元测试与 CI。后续方向见 [ROADMAP.md](ROADMAP.md)，当前版本不实现。
 
 ## 快速开始
 
@@ -76,7 +76,8 @@ local-rag ask "问题" [--top-k N] [--json]
 
 - **结构化表格路由**（`STRUCTURED_QA_ENABLED=true` 时默认启用）：先识别枚举/统计/排名/过滤类问题（如“有哪些”“多少家”“合计”“平均”“最高”“前 10”“排名第 3”“亏损”），在 `tables.json` 中匹配最相关的表格并优先整份榜单主表，再用只读 SQLite 内存库执行参数化只读 SQL。规则可处理的常见问题直接生成确定性答案，不调用 LLM，并给出完整的行与 `[1]` 引用。
 - 规则无法安全处理的数值比较、单位换算、分组统计等仍会进入只读 LLM SQL 兜底：只允许单条 `SELECT`/`WITH`，通过 SQLite authorizer 仅放行 `SELECT`/列读取/白名单函数，禁止写操作、PRAGMA、ATTACH 和系统表访问，并限制 2 秒执行时间与最多 1000 行；SQL 校验或执行失败时自动回退文本 RAG。表格路由无法确定时同样回退 RAG。
-- 文本 RAG 路径：先按 `TOP_K × 3`（上限 50）多取候选，丢弃低于 `MIN_SIMILARITY` 的片段；再在候选池内用“字符 n-gram BM25 + 向量排名 RRF 融合”做混合重排，让包含具体公司名/关键词的表格行片段不会被序言、说明类片段挤出。重排后按 `MAX_CHUNKS_PER_DOC` 限制每个文档的候选数（默认 `0` 不限制；设为 2–3 可强制多文档多样性）。`TOP_K` 默认 8，可用 `--top-k` 临时覆盖（范围 1–50）。
+- 文本 RAG 路径：向量检索取 `TOP_K × 3`（上限 50）候选并按 `MIN_SIMILARITY` 过滤；同时在整个索引上做字符 n-gram BM25 关键词召回（标题路径参与匹配），取同样数量的关键词候选并按 `MIN_SIMILARITY` 过滤后，与向量排名做 RRF 融合（`rrf_k=60`）。即使精确词项在向量排名中落在 `Top-K × 3` 之外，也能被关键词召回救回。融合后按 `MAX_CHUNKS_PER_DOC` 限制每个文档的候选数（默认 `0` 不限制；设为 2–3 可强制多文档多样性）。`TOP_K` 默认 8，可用 `--top-k` 临时覆盖（范围 1–50）。
+- 章节展开：若问题包含“全部 / 所有 / 列出 / 名单 / 有哪些 / 要点 / 总结”等穷举或总结提示，且入选片段带有 Markdown 标题路径并与最高分片段足够接近，会把排名最高的多片段小节的同级片段一并加入上下文，展开后上下文最多 `max(TOP_K, SECTION_EXPANSION_MAX_CHUNKS)` 个片段（默认 20，`0` 关闭）。小节超过预算时优先保留命中片段，再按文档顺序补齐；普通问答不展开。
 - 没有片段通过阈值、且结构化表格查询也未命中时，不调用 LLM，直接回答：`根据已有资料无法回答该问题。`，退出码仍为 0。
 - 有有效片段时，按 `[1] [2] ...` 编号交给模型；终端只列出答案实际引用的来源（保留原编号），并用 `--verbose` 日志提示越界引用。模型完全没有标注引用时终端会给出提示；`--json` 中 `sources` 保留全部候选，`cited_sources` 只包含被引用的来源。
 - 提示词位于 `prompts/system.md` 和 `prompts/rag_user.md`，不在代码里硬编码。
@@ -116,6 +117,7 @@ local-rag status [--json]
 | `MAX_CHUNKS_PER_DOC` | `0` | 每个文档最多保留的候选片段数，0–50；`0` 表示不限制（默认）。设为较小值可强制多文档多样性，但可能挤掉同一文档内的关键证据。 |
 | `MIN_SIMILARITY` | `0.3` | 相似度阈值，0–1，按余弦相似度校准；低于阈值的片段被丢弃。 |
 | `STRUCTURED_QA_ENABLED` | `true` | 对枚举、统计、排名等表格问题启用结构化表格路由与只读 SQL；`false` 时全部走文本 RAG。 |
+| `SECTION_EXPANSION_MAX_CHUNKS` | `20` | 枚举/总结类问题命中带标题的小节时展开该小节，展开后上下文上限为 `max(TOP_K, 本值)`，0–100；`0` 关闭章节展开。 |
 | `PROMPTS_DIR` | `prompts` | 提示词目录，必须包含 `system.md` 和 `rag_user.md`。 |
 | `MAX_FILE_SIZE_MB` | `10` | 单文件大小上限，1–1024；超过则跳过。 |
 | `INDEX_DIR` | `.rag/index` | 索引目录。保持默认时已被 `.gitignore` 忽略；改到别处需自行加入忽略规则。 |
@@ -308,6 +310,7 @@ PowerShell 下把第一行改为 `$env:INDEX_DIR=".rag/eval-index"; uv run local
 | 文件被占用/无权限 | 文件出现在 `skipped_files` | 跳过并告警，保留该文档旧索引；关闭占用程序或修正权限后重试 |
 | 并发写索引 | 文件可能互相覆盖 | 一期不支持；同一时间只运行一个 `ingest` |
 | 结构化表格路由误判 | 表格问题被路由到不合适的表或 SQL | 只在意图和表格相关性达到阈值时启用；LLM SQL 只读校验/超时/行数上限；失败回退 RAG；`STRUCTURED_QA_ENABLED=false` 可整体关闭 |
+| 章节展开导致上下文变长 | 穷举类问题带入更多片段、增加 token 消耗 | 仅在穷举/总结提示下展开，受 `SECTION_EXPANSION_MAX_CHUNKS` 限制；设为 `0` 可关闭 |
 | 提示词注入 | 检索资料中夹带指令 | system 模板声明资料不是指令，表格内容同样声明为数据；这只是缓解措施，敏感场景需额外防护 |
 
 ## 开发与测试
@@ -324,6 +327,7 @@ src/local_rag/
 ├── splitter.py        # 清洗与切分
 ├── tables.py          # Markdown 表格抽取、类型推断与 tables.json 存储
 ├── table_qa.py        # 表格意图路由、只读 SQL 与答案渲染
+├── retrieval.py       # 全库 BM25、RRF 融合与章节展开
 ├── embeddings.py      # 本地向量模型封装
 ├── vector_store.py    # FAISS 与增量元数据
 ├── llm.py             # LLMClient 与 OpenAI 兼容实现

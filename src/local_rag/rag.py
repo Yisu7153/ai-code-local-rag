@@ -30,7 +30,11 @@ from .models import (
     SkippedFile,
 )
 from .prompts import PromptTemplates, load_prompts
-from .retrieval import rerank_hybrid
+from .retrieval import (
+    expand_section_contexts,
+    fuse_rankings,
+    lexical_search,
+)
 from .splitter import split_documents
 from .table_qa import TableQueryOutcome, answer_table_question
 from .tables import TableStore, extract_tables
@@ -362,24 +366,49 @@ class RAGPipeline:
 
         query_vector = self._embedder.embed_query(clean_question)
         fetch_k = min(k * RETRIEVAL_FETCH_FACTOR, MAX_TOP_K)
-        retrieved = self._store.search(query_vector, fetch_k)
-        filtered = [item for item in retrieved if item.score >= self._settings.min_similarity]
-        reranked = rerank_hybrid(filtered, clean_question)
+        vector_results = self._store.search(query_vector, fetch_k)
+        vector_filtered = [
+            item for item in vector_results if item.score >= self._settings.min_similarity
+        ]
+        all_chunks = self._store.all_chunks()
+        similarities = self._store.similarities(query_vector)
+        similarity_by_id = {
+            chunk.id: float(score) for chunk, score in zip(all_chunks, similarities, strict=True)
+        }
+        lexical_hits = lexical_search(clean_question, all_chunks, fetch_k)
+        lexical_candidates = [
+            RetrievedChunk(chunk=chunk, score=similarity_by_id[chunk.id])
+            for chunk, _ in lexical_hits
+            if similarity_by_id[chunk.id] >= self._settings.min_similarity
+        ]
+        fused = fuse_rankings(vector_filtered, lexical_candidates)
         selected = select_diverse_chunks(
-            reranked,
+            fused,
             limit=k,
             max_per_doc=self._settings.max_chunks_per_doc,
         )
-        logger.debug(
-            "检索到 %d 个片段，阈值 %.3f 过滤后 %d 个，混合重排与每文档上限后保留 %d 个",
-            len(retrieved),
-            self._settings.min_similarity,
-            len(filtered),
-            len(selected),
+        expanded = expand_section_contexts(
+            selected,
+            all_chunks,
+            clean_question,
+            max_chunks=self._settings.section_expansion_max_chunks,
+            similarity_by_id=similarity_by_id,
         )
-        if not selected:
+        logger.debug(
+            "检索：向量候选 %d（阈值 %.3f 后 %d），全库关键词命中 %d（阈值后 %d），"
+            "融合 %d，每文档上限后 %d，章节展开后 %d",
+            len(vector_results),
+            self._settings.min_similarity,
+            len(vector_filtered),
+            len(lexical_hits),
+            len(lexical_candidates),
+            len(fused),
+            len(selected),
+            len(expanded),
+        )
+        if not expanded:
             return _fallback_answer()
-        filtered = selected
+        filtered = expanded
 
         citations = [
             Citation(

@@ -12,14 +12,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from .llm import LLMClient
-from .retrieval import bm25_scores
+from .retrieval import bm25_scores, lexical_tokens
 from .tables import StructuredTable, parse_number
 
 logger = logging.getLogger(__name__)
 
 MAX_RESULT_ROWS = 1000
-MIN_TABLE_SCORE = 3.0
-MIN_TABLE_RAW_SCORE = 2.2
+MIN_TABLE_SCORE = 1.0
+MIN_TABLE_CONTENT_MATCHES = 2
 LLM_TABLE_CANDIDATES = 3
 QUERY_TIMEOUT_SECONDS = 2.0
 
@@ -55,6 +55,24 @@ _ALLOWED_FUNCTIONS = frozenset(
     }
 )
 _SUMMARY_VALUES = frozenset({"合计", "总计", "小计"})
+_GENERIC_QUERY_TOKENS = frozenset(
+    {
+        "公司",
+        "企业",
+        "哪些",
+        "有哪些",
+        "多少",
+        "全部",
+        "所有",
+        "列表",
+        "信息",
+        "数据",
+        "情况",
+        "排名",
+        "名称",
+        "名字",
+    }
+)
 _COMPARISON_RE = re.compile(
     r"超过|大于|高于|低于|小于|不足|不低于|不超过|至少|至多|多于|少于|>=|<=|>|<"
 )
@@ -356,6 +374,11 @@ def _table_descriptor(table: StructuredTable) -> str:
     return f"{table.source} {table.heading} {' '.join(table.columns)} {sample_rows}"
 
 
+def _content_match_count(query_tokens: set[str], descriptor_tokens: set[str]) -> int:
+    shared = query_tokens & descriptor_tokens
+    return sum(1 for token in shared if token not in _GENERIC_QUERY_TOKENS)
+
+
 def rank_tables(
     question: str,
     tables: Sequence[StructuredTable],
@@ -364,14 +387,17 @@ def rank_tables(
     if not tables:
         return []
     compact = _compact(question)
-    scores = bm25_scores(question, [_table_descriptor(table) for table in tables])
+    descriptors = [_table_descriptor(table) for table in tables]
+    scores = bm25_scores(question, descriptors)
+    query_tokens = set(lexical_tokens(question))
     ranked: list[_RankedTable] = []
     for index, (table, score) in enumerate(zip(tables, scores, strict=True)):
         if table.row_count == 0:
             continue
         if not _table_supports(compact, intent, table):
             continue
-        if score < MIN_TABLE_RAW_SCORE:
+        metadata_tokens = set(lexical_tokens(f"{table.heading} {' '.join(table.columns)}"))
+        if _content_match_count(query_tokens, metadata_tokens) < MIN_TABLE_CONTENT_MATCHES:
             continue
         mentioned = _mentioned_columns(compact, table)
         bonus = 5.0 * len(mentioned)
