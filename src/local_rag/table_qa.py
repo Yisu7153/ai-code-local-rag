@@ -85,9 +85,6 @@ _GENERIC_QUERY_TOKENS = frozenset(
         "名字",
     }
 )
-_COMPARISON_RE = re.compile(
-    r"超过|大于|高于|低于|小于|不足|不低于|不超过|至少|至多|多于|少于|>=|<=|>|<"
-)
 _GROUPING_RE = re.compile(
     r"按.{0,10}(?:统计|汇总|分组|分布|排序|排列)|每(?:个|一|家|省|国|年)|各(?:国|省|市|地区)|分组|分别统计"
 )
@@ -116,6 +113,27 @@ _GROUP_DIMENSION_HINTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
         ("类型",),
     ),
 )
+_TOP_QUANTIFIER_RE = re.compile(
+    r"(?:最高|最大|最多|最赚钱|最盈利|最低|最小|最少|最亏)的?"
+    r"(\d+|[零一二两三四五六七八九十百]+)(?:家|个|名|位|座|条|所|种)"
+)
+_EXISTS_PATTERNS = (
+    re.compile(r"^(.+?)是否(?:在|属于|上榜|入选|进入|列入|包含|出现|是)"),
+    re.compile(r"^(.+?)在不在"),
+    re.compile(r"有没有叫([^，,。？?]+?)(?:的|$|[，,。？?])"),
+    re.compile(r"(?:有没有|是否有|是否包含|是否包括)([^，,。？?]+?)(?:这|在|[，,。？?]|$)"),
+    re.compile(r"^(.+?)(?:上榜|入选|进入).{0,20}(?:了吗|吗|没有)"),
+    re.compile(r"^(.+?)在.{0,30}(?:名单|榜单|排行榜|500强).{0,8}(?:吗|嘛)"),
+)
+_NUMERIC_FILTER_CUE_RE = re.compile(
+    r"(?:超过|大于等于|小于等于|大于|高于|低于|小于|不足|不低于|不超过|至少|至多|多于|少于|>=|<=|>|<)"
+    r"\s*[+-]?\d"
+    r"|[+-]?\d[\d,.]*(?:百万|千万|亿|万|千|百)?(?:美元|元|名|位|家|个)?(?:到|至|~|-|—|－)[+-]?\d"
+    r"|\d[\d,.]*(?:百万|千万|亿|万|千|百)?(?:美元|元|名|位|家|个)?(?:以上|以下)"
+    r"|(?:利润|营业收入|营收|收入)(?:为|是)?(?:负|正)"
+    r"|在\d"
+)
+_TABLE_LIST_CUE_RE = re.compile(r"企业|公司|城市|省份|省|国家|地区|名单|榜单|排名|上榜|区号|指标")
 _CN_DIGITS = {
     "零": 0,
     "一": 1,
@@ -138,6 +156,7 @@ class TableIntent:
     rank: int | None = None
     descending: bool = True
     group_by: bool = False
+    entity: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,16 +208,35 @@ def _has_breakdown_cue(compact: str) -> bool:
     return False
 
 
+def _extract_entity(compact: str) -> str | None:
+    for pattern in _EXISTS_PATTERNS:
+        match = pattern.search(compact)
+        if match is None:
+            continue
+        entity = match.group(1).strip()
+        entity = re.sub(r"^(?:请问|帮我查一下|帮我查|我想知道|查一下|问一下)", "", entity)
+        entity = re.sub(r"(?:这家|那家)?(?:公司|企业|城市)$", "", entity).strip()
+        if 2 <= len(entity) <= 30:
+            return entity
+    return None
+
+
 def detect_intent(question: str) -> TableIntent | None:
     """从自然语言问题中识别表格查询意图；未识别时返回 None 继续走 RAG。"""
     compact = _compact(question)
     group_by = _has_breakdown_cue(compact)
+    entity = _extract_entity(compact)
+    if entity is not None:
+        return TableIntent(kind="exists", entity=entity)
+
     top_match = re.search(r"(?<![目之以])(?:前|top)(\d+|[零一二两三四五六七八九十百]+)", compact)
+    if top_match is None:
+        top_match = _TOP_QUANTIFIER_RE.search(compact)
     if top_match:
         limit = _parse_count_token(top_match.group(1))
         if limit is not None and 1 <= limit <= MAX_RESULT_ROWS:
             descending = not any(
-                word in compact for word in ("最低", "最小", "最少", "倒数", "垫底")
+                word in compact for word in ("最低", "最小", "最少", "最亏", "倒数", "垫底")
             )
             return TableIntent(kind="top", limit=limit, descending=descending, group_by=group_by)
 
@@ -242,6 +280,9 @@ def detect_intent(question: str) -> TableIntent | None:
             "都有谁",
         )
     ):
+        return TableIntent(kind="list", group_by=group_by)
+
+    if _NUMERIC_FILTER_CUE_RE.search(compact) and _TABLE_LIST_CUE_RE.search(compact):
         return TableIntent(kind="list", group_by=group_by)
 
     if group_by:
@@ -457,8 +498,11 @@ def _table_supports(
         if not numeric:
             return False
         if requested_terms:
+            mentioned_numeric = [column for column in numeric if column in mentioned]
             matching_numeric = [
-                column for column in numeric if any(term in column for term in requested_terms)
+                column
+                for column in numeric
+                if any(term in column for term in requested_terms) or column in mentioned_numeric
             ]
             if not matching_numeric:
                 return False
@@ -503,14 +547,21 @@ def rank_tables(
     descriptors = [_table_descriptor(table) for table in tables]
     scores = bm25_scores(question, descriptors)
     query_tokens = set(lexical_tokens(question))
+    entity_target = _compact(intent.entity) if intent.entity else None
     ranked: list[_RankedTable] = []
     for index, (table, score) in enumerate(zip(tables, scores, strict=True)):
         if table.row_count == 0:
             continue
         if not _table_supports(compact, intent, table):
             continue
+        entity_present = bool(entity_target) and any(
+            entity_target in _compact(cell) for row in table.rows for cell in row
+        )
         metadata_tokens = set(lexical_tokens(f"{table.heading} {' '.join(table.columns)}"))
-        if _content_match_count(query_tokens, metadata_tokens) < MIN_TABLE_CONTENT_MATCHES:
+        if (
+            _content_match_count(query_tokens, metadata_tokens) < MIN_TABLE_CONTENT_MATCHES
+            and not entity_present
+        ):
             continue
         mentioned = _mentioned_columns(compact, table)
         bonus = 5.0 * len(mentioned)
@@ -538,6 +589,8 @@ def rank_tables(
                     and row[column_index].strip() not in _SUMMARY_VALUES
                 }
                 adjusted += min(len(distinct_values), 20) * 0.5
+        if intent.entity and entity_present:
+            adjusted += 100.0
         if adjusted >= MIN_TABLE_SCORE:
             ranked.append(_RankedTable(table=table, score=adjusted))
     ranked.sort(key=lambda item: (-item.score, item.table.source, item.table.table_index))
@@ -652,9 +705,186 @@ def _summary_row_clause(table: StructuredTable) -> str | None:
     return "NOT (" + " OR ".join(comparisons) + ")"
 
 
+_NUMBER_PATTERN = r"[+-]?\d[\d,]*(?:\.\d+)?"
+_UNIT_PATTERN = r"(?:百万|千万|亿|万|千|百)?"
+_RANGE_CONDITION_RE = re.compile(
+    rf"^(?:在|介于|从)?(?P<low>{_NUMBER_PATTERN})(?P<low_unit>{_UNIT_PATTERN})"
+    r"(?P<low_currency>美元|元|名|位|家|个|项|条)?(?:到|至|~|-|—|－)"
+    rf"(?P<high>{_NUMBER_PATTERN})(?P<high_unit>{_UNIT_PATTERN})"
+    r"(?P<high_currency>美元|元|名|位|家|个|项|条)?(?:之间|以内|范围内|中间)?"
+)
+_COMPARE_CONDITION_RE = re.compile(
+    r"^(?:在|为|是|达到|达|有)?"
+    r"(?:(?P<op>超过|大于等于|小于等于|不高于|不低于|不大于|不小于|大于|高于|低于|小于|"
+    r"不足|不超过|至多|至少|不少于|不多于|多于|少于|>=|<=|>|<))?"
+    rf"(?P<num>{_NUMBER_PATTERN})(?P<unit>{_UNIT_PATTERN})"
+    r"(?P<currency>美元|元|名|位|家|个|项|条)?"
+    r"(?P<suffix>及以上|及以下|以上|以下)?"
+)
+_NEGATIVE_CONDITION_RE = re.compile(r"^(?:为|是)?负")
+_POSITIVE_CONDITION_RE = re.compile(r"^(?:为|是)?正")
+_OPERATOR_MAP = {
+    "超过": ">",
+    "大于": ">",
+    "高于": ">",
+    "多于": ">",
+    ">": ">",
+    "大于等于": ">=",
+    "不低于": ">=",
+    "不小于": ">=",
+    "至少": ">=",
+    "不少于": ">=",
+    ">=": ">=",
+    "低于": "<",
+    "小于": "<",
+    "不足": "<",
+    "少于": "<",
+    "<": "<",
+    "小于等于": "<=",
+    "不高于": "<=",
+    "不大于": "<=",
+    "不超过": "<=",
+    "至多": "<=",
+    "不多于": "<=",
+    "<=": "<=",
+}
+_QUERY_SCALE_MAP = {
+    "": 1.0,
+    "百": 1e2,
+    "千": 1e3,
+    "万": 1e4,
+    "百万": 1e6,
+    "千万": 1e7,
+    "亿": 1e8,
+}
+_CONDITION_CUE_RE = re.compile(
+    r"超过|大于等于|小于等于|不高于|不低于|不大于|不小于|大于|高于|低于|小于|不足|"
+    r"不超过|至多|至少|不少于|不多于|多于|少于|>=|<=|>|<|之间|为负|为正"
+    r"|\d[^，,。？?]{0,8}(?:以上|以下)"
+)
+
+
+def _column_unit_scale(column: str) -> float:
+    units = "".join(re.findall(r"[（(]([^)）]*)[)）]", column)).lower()
+    if "百万" in units or "million" in units:
+        return 1e6
+    if "千万" in units:
+        return 1e7
+    if "亿" in units:
+        return 1e8
+    if "万" in units:
+        return 1e4
+    if "千" in units:
+        return 1e3
+    if "百" in units:
+        return 1e2
+    return 1.0
+
+
+def _convert_condition_value(
+    raw_number: str,
+    unit: str,
+    currency: str | None,
+    column: str,
+) -> Any:
+    number = float(raw_number.replace(",", ""))
+    if not unit and currency not in {"美元", "元"}:
+        # 没有写数量级/货币单位时，沿用列自身单位（例如“营业收入超过500000”按百万美元）。
+        converted = number
+    elif not unit:
+        converted = number / _column_unit_scale(column)
+    else:
+        converted = number * _QUERY_SCALE_MAP.get(unit, 1.0) / _column_unit_scale(column)
+    if converted.is_integer():
+        return int(converted)
+    return round(converted, 6)
+
+
+def _parse_numeric_conditions(
+    compact: str,
+    table: StructuredTable,
+) -> tuple[list[tuple[str, str, Any]], bool]:
+    numeric = _numeric_columns(table)
+    alias_to_column: dict[str, str] = {}
+    for column in numeric:
+        for alias in _column_aliases(column):
+            alias_to_column.setdefault(alias.lower(), column)
+    if not alias_to_column:
+        return [], not bool(_CONDITION_CUE_RE.search(compact))
+
+    pattern = re.compile(
+        "|".join(
+            re.escape(alias) for alias in sorted(alias_to_column, key=len, reverse=True) if alias
+        )
+    )
+    consumed = [False] * len(compact)
+    conditions: list[tuple[str, str, Any]] = []
+    for match in pattern.finditer(compact):
+        column = alias_to_column[match.group(0)]
+        rest = compact[match.end() :]
+        condition_end: int | None = None
+        new_conditions: list[tuple[str, str, Any]] = []
+
+        negative_match = _NEGATIVE_CONDITION_RE.match(rest)
+        positive_match = _POSITIVE_CONDITION_RE.match(rest) if negative_match is None else None
+        if negative_match is not None:
+            condition_end = match.end() + negative_match.end()
+            new_conditions.append((column, "<", 0))
+        elif positive_match is not None:
+            condition_end = match.end() + positive_match.end()
+            new_conditions.append((column, ">", 0))
+        else:
+            range_match = _RANGE_CONDITION_RE.match(rest)
+            if range_match is not None:
+                low = _convert_condition_value(
+                    range_match.group("low"),
+                    range_match.group("low_unit"),
+                    range_match.group("low_currency"),
+                    column,
+                )
+                high = _convert_condition_value(
+                    range_match.group("high"),
+                    range_match.group("high_unit"),
+                    range_match.group("high_currency"),
+                    column,
+                )
+                condition_end = match.end() + range_match.end()
+                new_conditions.extend([(column, ">=", low), (column, "<=", high)])
+            else:
+                compare_match = _COMPARE_CONDITION_RE.match(rest)
+                if compare_match is not None:
+                    op_word = compare_match.group("op")
+                    suffix = compare_match.group("suffix")
+                    if op_word is not None or suffix is not None:
+                        value = _convert_condition_value(
+                            compare_match.group("num"),
+                            compare_match.group("unit"),
+                            compare_match.group("currency"),
+                            column,
+                        )
+                        op = _OPERATOR_MAP.get(op_word, "") if op_word else ""
+                        if not op:
+                            op = ">=" if suffix in {"以上", "及以上"} else "<="
+                        condition_end = match.end() + compare_match.end()
+                        new_conditions.append((column, op, value))
+
+        if condition_end is not None:
+            for index in range(match.start(), condition_end):
+                consumed[index] = True
+            conditions.extend(new_conditions)
+
+    remaining = "".join(
+        char for char, is_consumed in zip(compact, consumed, strict=True) if not is_consumed
+    )
+    complete = _CONDITION_CUE_RE.search(remaining) is None
+    return conditions, complete
+
+
 def _build_where(
     compact: str,
     table: StructuredTable,
+    *,
+    numeric_conditions: Sequence[tuple[str, str, Any]] = (),
 ) -> tuple[str, list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -669,6 +899,10 @@ def _build_where(
         like_parts = [f"{quoted} LIKE ? ESCAPE '\\'" for _ in parts]
         clauses.append("(" + " OR ".join(like_parts) + ")")
         params.extend(_like_pattern(part) for part in parts)
+
+    for column, operator, value in numeric_conditions:
+        clauses.append(f"{_quote_identifier(column)} {operator} ?")
+        params.append(value)
 
     profit_columns = [column for column in _numeric_columns(table) if "利润" in column]
     if profit_columns and (
@@ -925,9 +1159,10 @@ def _try_group_query(
     table: StructuredTable,
 ) -> TableQueryOutcome | None:
     compact = _compact(question)
-    if _COMPARISON_RE.search(compact):
-        return None
     mentioned = _mentioned_columns(compact, table)
+    conditions, complete = _parse_numeric_conditions(compact, table)
+    if not complete:
+        return None
     categorical = _categorical_filter(compact, table)
     group_column = _find_group_column(
         compact,
@@ -937,7 +1172,7 @@ def _try_group_query(
     )
     if group_column is None:
         return None
-    where_sql, params = _build_where(compact, table)
+    where_sql, params = _build_where(compact, table, numeric_conditions=conditions)
     where_clause = f" WHERE {where_sql}" if where_sql else ""
     group_quoted = _quote_identifier(group_column)
     db = _TableDatabase([table])
@@ -1064,6 +1299,73 @@ def _try_group_query(
     )
 
 
+def _try_exists_query(
+    question: str,
+    intent: TableIntent,
+    table: StructuredTable,
+) -> TableQueryOutcome | None:
+    if not intent.entity:
+        return None
+    compact = _compact(question)
+    mentioned = _mentioned_columns(compact, table)
+    conditions, complete = _parse_numeric_conditions(compact, table)
+    if not complete:
+        return None
+    text_columns = [
+        column
+        for column, column_type in zip(table.columns, table.column_types, strict=True)
+        if column_type == "TEXT"
+    ]
+    if not text_columns:
+        return None
+    where_sql, params = _build_where(compact, table, numeric_conditions=conditions)
+    entity_pattern = _like_pattern(intent.entity)
+    entity_clause = " OR ".join(
+        f"{_quote_identifier(column)} LIKE ? ESCAPE '\\'" for column in text_columns
+    )
+    combined_where = f"({where_sql}) AND ({entity_clause})" if where_sql else entity_clause
+    selected = _select_columns(table, mentioned)
+    columns_sql = ", ".join(_quote_identifier(column) for column in selected)
+    db = _TableDatabase([table])
+    try:
+        columns, rows = db.query(
+            f"SELECT {columns_sql} FROM t0 WHERE {combined_where}"  # nosec B608 - 标识符经双引号转义，值使用参数绑定
+            f"{_row_order_sql(table, mentioned)}",
+            [*params, *([entity_pattern] * len(text_columns))],
+        )
+    except sqlite3.Error as exc:
+        logger.debug("存在性查询 SQL 执行失败：%s", exc)
+        return None
+    finally:
+        db.close()
+
+    truncated = len(rows) > MAX_RESULT_ROWS
+    rows = rows[:MAX_RESULT_ROWS]
+    if rows:
+        intro = (
+            f"是。在{_table_label(table)}表格中找到“{intent.entity}”相关记录（共 {len(rows)} 条）："
+        )
+        answer = _render_table_rows(
+            intro=intro,
+            columns=columns,
+            rows=rows,
+            tables=(table,),
+            truncated=truncated,
+        )
+        row_count = len(rows)
+    else:
+        body = f"否。未在{_table_label(table)}表格中找到“{intent.entity}”。"
+        answer = _with_citations(body, 1)
+        row_count = 0
+    return TableQueryOutcome(
+        answer=answer,
+        tables=(table,),
+        sql="exists",
+        row_count=row_count,
+        mode="rule",
+    )
+
+
 def _try_rule_query(
     question: str,
     intent: TableIntent,
@@ -1072,8 +1374,8 @@ def _try_rule_query(
     compact = _compact(question)
     if intent.kind == "query":
         return None
-    if _COMPARISON_RE.search(compact):
-        return None
+    if intent.kind == "exists":
+        return _try_exists_query(question, intent, table)
     if intent.group_by:
         if intent.kind in {"count", "sum", "avg", "max", "min"}:
             return _try_group_query(question, intent, table)
@@ -1083,7 +1385,10 @@ def _try_rule_query(
         # 无法由规则安全处理的分组/排序问题交给 LLM SQL 兜底，校验失败则回退普通 RAG。
         return None
     mentioned = _mentioned_columns(compact, table)
-    where_sql, params = _build_where(compact, table)
+    conditions, complete = _parse_numeric_conditions(compact, table)
+    if not complete:
+        return None
+    where_sql, params = _build_where(compact, table, numeric_conditions=conditions)
     where_clause = f" WHERE {where_sql}" if where_sql else ""
     db = _TableDatabase([table])
     try:
