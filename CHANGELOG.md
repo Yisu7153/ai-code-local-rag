@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
 ### Added
 
 - Markdown 表格结构化：新增 `local_rag.tables`，从 `.md` / `.markdown` 抽取带完整数据行的表格（标题路径、列名、推断的 `TEXT`/`INTEGER`/`REAL` 类型、字符范围），持久化到索引目录的 `tables.json`，随 `ingest` 增量新增/更新/删除，并在 `ingest`/`status` 输出中统计表格数量。
