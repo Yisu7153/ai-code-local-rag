@@ -265,23 +265,108 @@ def test_summary_rows_are_excluded_from_aggregate_queries() -> None:
     assert "合计" not in outcome.answer
 
 
-def test_unsupported_comparison_uses_llm_sql_fallback() -> None:
-    tables = _ranking_tables()
-    llm = FakeLLM(
-        'SELECT "排名", "公司名称" FROM t0 WHERE "营业收入(百万美元)" > 500000 ORDER BY "排名"'
+def test_superlative_top_quantifier_sorts_and_limits_results() -> None:
+    table = _country_table()
+
+    outcome = answer_table_question(
+        "2026世界500强中营业收入最高的两家公司，列出名称和营业收入", [table]
+    )
+    digit = answer_table_question(
+        "2026世界500强中营业收入最高的2家公司，列出名称和营业收入", [table]
     )
 
-    without_llm = answer_table_question("2026中国500强中营业收入超过500000的公司有哪些", tables)
-    with_llm = answer_table_question(
-        "2026中国500强中营业收入超过500000的公司有哪些", tables, llm=llm
+    assert outcome is not None
+    assert outcome.mode == "rule"
+    assert outcome.row_count == 2
+    assert "| 公司名称 | 营业收入(百万美元) |" in outcome.answer
+    assert "| 中国甲公司 | 600 |" in outcome.answer
+    assert "| 美国甲公司 | 500 |" in outcome.answer
+    assert "| 美国乙公司 |" not in outcome.answer
+    assert digit is not None and digit.row_count == 2
+
+
+def test_existence_query_answers_yes_or_no_without_dumping_whole_table() -> None:
+    table = _country_table()
+
+    present = answer_table_question("中国甲公司是否在2026世界500强名单里", [table])
+    missing = answer_table_question("字节跳动是否在2026世界500强名单里", [table])
+
+    assert present is not None
+    assert present.mode == "rule"
+    assert present.row_count == 1
+    assert present.answer.startswith("是。")
+    assert "中国甲公司" in present.answer
+    assert missing is not None
+    assert missing.mode == "rule"
+    assert missing.row_count == 0
+    assert missing.answer.startswith("否。")
+    assert "未在" in missing.answer
+    assert "字节跳动" in missing.answer
+    assert "| 排名 |" not in missing.answer
+
+
+def test_existence_plus_attribute_lookup_finds_city_and_area_code() -> None:
+    city = _table(
+        ("序号", "城市", "区号", "类型"),
+        [
+            ("1", "鹤岗市", "0468", "地级市"),
+            ("2", "哈尔滨市", "0451", "地级市"),
+        ],
+        heading="全国地级行政区电话区号全表 > 三、各省份地级行政区明细 > 黑龙江省（13 个）",
+        source="cities.md",
     )
+
+    outcome = answer_table_question("有没有叫鹤岗市的城市，区号是多少", [city])
+    name_only = answer_table_question("有没有叫鹤岗市的城市", [city])
+
+    assert outcome is not None
+    assert outcome.mode == "rule"
+    assert outcome.row_count == 1
+    assert outcome.answer.startswith("是。")
+    assert "| 城市 | 区号 |" in outcome.answer
+    assert "| 鹤岗市 | 0468 |" in outcome.answer
+    assert name_only is not None
+    assert name_only.row_count == 1
+    assert "鹤岗市" in name_only.answer
+
+
+def test_numeric_rank_range_and_unit_conversion_filters() -> None:
+    country = _country_table()
+    rankings = _ranking_tables()
+
+    ranged = answer_table_question("2026世界500强中排名在1到3名之间的公司有哪些", [country])
+    unit_converted = answer_table_question(
+        "2026中国500强中营业收入超过5000亿美元的公司有哪些", rankings
+    )
+
+    assert ranged is not None
+    assert ranged.mode == "rule"
+    assert ranged.row_count == 3
+    assert "| 1 | 美国甲公司 |" in ranged.answer
+    assert "| 2 | 美国乙公司 |" in ranged.answer
+    assert "| 3 | 美国丙公司 |" in ranged.answer
+    assert "| 4 | 中国甲公司 |" not in ranged.answer
+    assert unit_converted is not None
+    assert unit_converted.mode == "rule"
+    assert unit_converted.row_count == 1
+    assert "国家电网有限公司" in unit_converted.answer
+    assert "中国石油天然气集团有限公司" not in unit_converted.answer
+
+
+def test_unparsed_comparison_falls_back_to_llm_sql() -> None:
+    tables = _ranking_tables()
+    llm = FakeLLM(
+        'SELECT "排名", "公司名称" FROM t0 '
+        'WHERE "营业收入(百万美元)" > "利润(百万美元)" ORDER BY "排名"'
+    )
+
+    without_llm = answer_table_question("2026中国500强中营业收入超过利润的公司有哪些", tables)
+    with_llm = answer_table_question("2026中国500强中营业收入超过利润的公司有哪些", tables, llm=llm)
 
     assert without_llm is None
     assert with_llm is not None
     assert with_llm.mode == "llm"
-    assert with_llm.row_count == 1
-    assert "国家电网有限公司" in with_llm.answer
-    assert "以上数据来自 [1]。" in with_llm.answer
+    assert with_llm.row_count == 3
     assert len(llm.calls) == 1
     assert "表 t0" in llm.calls[0][1]
 

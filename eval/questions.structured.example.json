@@ -58,6 +58,30 @@
       "expected_mode": "structured"
     },
     {
+      "id": "stats-top2-revenue-china",
+      "category": "statistics",
+      "question": "2026 星河 50 强中营业收入最高的 2 家中国企业，列出名称和营业收入？",
+      "expected_sources": ["ranking_demo.md"],
+      "expected_facts": ["华星科技", "520,000", "远洋能源", "310,000"],
+      "expected_mode": "structured"
+    },
+    {
+      "id": "enum-rank-range",
+      "category": "enumeration",
+      "question": "2026 星河 50 强中排名在 2 到 4 名之间的企业有哪些？",
+      "expected_sources": ["ranking_demo.md"],
+      "expected_facts": ["远洋能源", "北风集团", "蓝海制造"],
+      "expected_mode": "structured"
+    },
+    {
+      "id": "entity-not-in-list",
+      "category": "entity",
+      "question": "字节跳动是否在 2026 星河 50 强名单里？",
+      "expected_sources": ["ranking_demo.md"],
+      "expected_facts": ["否", "字节跳动"],
+      "expected_mode": "structured"
+    },
+    {
       "id": "entity-revenue",
       "category": "entity",
       "question": "远洋能源的营业收入是多少？",
