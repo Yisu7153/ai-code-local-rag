@@ -74,6 +74,14 @@
       "expected_mode": "structured"
     },
     {
+      "id": "enum-top3-subset-china",
+      "category": "enumeration",
+      "question": "2026 星河 50 强前 3 名中有没有中国企业？",
+      "expected_sources": ["ranking_demo.md"],
+      "expected_facts": ["华星科技", "远洋能源"],
+      "expected_mode": "structured"
+    },
+    {
       "id": "entity-not-in-list",
       "category": "entity",
       "question": "字节跳动是否在 2026 星河 50 强名单里？",

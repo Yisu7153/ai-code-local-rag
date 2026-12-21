@@ -131,9 +131,55 @@ _NUMERIC_FILTER_CUE_RE = re.compile(
     r"|[+-]?\d[\d,.]*(?:百万|千万|亿|万|千|百)?(?:美元|元|名|位|家|个)?(?:到|至|~|-|—|－)[+-]?\d"
     r"|\d[\d,.]*(?:百万|千万|亿|万|千|百)?(?:美元|元|名|位|家|个)?(?:以上|以下)"
     r"|(?:利润|营业收入|营收|收入)(?:为|是)?(?:负|正)"
-    r"|在\d"
 )
 _TABLE_LIST_CUE_RE = re.compile(r"企业|公司|城市|省份|省|国家|地区|名单|榜单|排名|上榜|区号|指标")
+_GENERIC_ENTITY_PREFIXES = frozenset(
+    {
+        "中国",
+        "美国",
+        "日本",
+        "德国",
+        "法国",
+        "英国",
+        "韩国",
+        "印度",
+        "俄罗斯",
+        "加拿大",
+        "澳大利亚",
+        "巴西",
+        "外国",
+        "海外",
+        "国内",
+        "国外",
+        "全球",
+        "世界",
+        "上市",
+        "国有",
+        "民营",
+        "央企",
+        "国企",
+        "中央",
+        "地方",
+        "科技",
+        "互联网",
+        "制造",
+        "金融",
+        "能源",
+        "汽车",
+        "其他",
+        "哪些",
+        "哪家",
+        "哪几家",
+        "多少",
+        "所有",
+        "全部",
+        "一些",
+        "一家",
+        "几家",
+        "五百强",
+        "500强",
+    }
+)
 _CN_DIGITS = {
     "零": 0,
     "一": 1,
@@ -214,11 +260,31 @@ def _extract_entity(compact: str) -> str | None:
         if match is None:
             continue
         entity = match.group(1).strip()
-        entity = re.sub(r"^(?:请问|帮我查一下|帮我查|我想知道|查一下|问一下)", "", entity)
-        entity = re.sub(r"(?:这家|那家)?(?:公司|企业|城市)$", "", entity).strip()
+        entity = re.sub(r"^(?:请问|帮我查一下|帮我查|我想知道|查一下|问一下)+", "", entity).strip()
+        suffix_match = re.search(r"(?:公司|企业|城市)$", entity)
+        if suffix_match is not None:
+            prefix = entity[: suffix_match.start()].strip()
+            prefix = re.sub(r"(?:这家|那家)$", "", prefix).strip()
+            if len(prefix) < 2 or prefix in _GENERIC_ENTITY_PREFIXES:
+                # “有没有中国企业”属于集合筛选，不是具体实体是否在榜。
+                continue
+            entity = prefix
         if 2 <= len(entity) <= 30:
             return entity
     return None
+
+
+def _is_subsequence(needle: str, haystack: str) -> bool:
+    iterator = iter(haystack)
+    return all(char in iterator for char in needle)
+
+
+def _cell_matches_entity(entity: str, cell: object) -> bool:
+    needle = _compact(entity)
+    haystack = _compact(str(cell))
+    if len(needle) < 2 or len(haystack) < len(needle):
+        return False
+    return needle in haystack or _is_subsequence(needle, haystack)
 
 
 def detect_intent(question: str) -> TableIntent | None:
@@ -230,7 +296,13 @@ def detect_intent(question: str) -> TableIntent | None:
         return TableIntent(kind="exists", entity=entity)
 
     top_match = re.search(r"(?<![目之以])(?:前|top)(\d+|[零一二两三四五六七八九十百]+)", compact)
-    if top_match is None:
+    subset_rank = False
+    if top_match is not None and re.match(
+        r"(?:名|位)?(?:之中|之内|中|里|内|以内)", compact[top_match.end() :]
+    ):
+        subset_rank = True
+        top_match = None
+    elif top_match is None:
         top_match = _TOP_QUANTIFIER_RE.search(compact)
     if top_match:
         limit = _parse_count_token(top_match.group(1))
@@ -280,6 +352,9 @@ def detect_intent(question: str) -> TableIntent | None:
             "都有谁",
         )
     ):
+        return TableIntent(kind="list", group_by=group_by)
+
+    if subset_rank:
         return TableIntent(kind="list", group_by=group_by)
 
     if _NUMERIC_FILTER_CUE_RE.search(compact) and _TABLE_LIST_CUE_RE.search(compact):
@@ -547,7 +622,7 @@ def rank_tables(
     descriptors = [_table_descriptor(table) for table in tables]
     scores = bm25_scores(question, descriptors)
     query_tokens = set(lexical_tokens(question))
-    entity_target = _compact(intent.entity) if intent.entity else None
+    entity_target = intent.entity
     ranked: list[_RankedTable] = []
     for index, (table, score) in enumerate(zip(tables, scores, strict=True)):
         if table.row_count == 0:
@@ -555,7 +630,7 @@ def rank_tables(
         if not _table_supports(compact, intent, table):
             continue
         entity_present = bool(entity_target) and any(
-            entity_target in _compact(cell) for row in table.rows for cell in row
+            _cell_matches_entity(entity_target, cell) for row in table.rows for cell in row
         )
         metadata_tokens = set(lexical_tokens(f"{table.heading} {' '.join(table.columns)}"))
         if (
@@ -805,12 +880,23 @@ def _parse_numeric_conditions(
     table: StructuredTable,
 ) -> tuple[list[tuple[str, str, Any]], bool]:
     numeric = _numeric_columns(table)
+    conditions: list[tuple[str, str, Any]] = []
+    rank_column = _find_rank_column(table, ())
+    if rank_column is not None:
+        subset_match = re.search(
+            r"前(\d+|[零一二两三四五六七八九十百]+)(?:名|位)?(?:之中|之内|中|里|内|以内)",
+            compact,
+        )
+        if subset_match is not None:
+            bound = _parse_count_token(subset_match.group(1))
+            if bound is not None:
+                conditions.append((rank_column, "<=", bound))
     alias_to_column: dict[str, str] = {}
     for column in numeric:
         for alias in _column_aliases(column):
             alias_to_column.setdefault(alias.lower(), column)
     if not alias_to_column:
-        return [], not bool(_CONDITION_CUE_RE.search(compact))
+        return conditions, not bool(_CONDITION_CUE_RE.search(compact))
 
     pattern = re.compile(
         "|".join(
@@ -818,7 +904,6 @@ def _parse_numeric_conditions(
         )
     )
     consumed = [False] * len(compact)
-    conditions: list[tuple[str, str, Any]] = []
     for match in pattern.finditer(compact):
         column = alias_to_column[match.group(0)]
         rest = compact[match.end() :]
@@ -1319,6 +1404,7 @@ def _try_exists_query(
     if not text_columns:
         return None
     where_sql, params = _build_where(compact, table, numeric_conditions=conditions)
+    where_clause = f" WHERE {where_sql}" if where_sql else ""
     entity_pattern = _like_pattern(intent.entity)
     entity_clause = " OR ".join(
         f"{_quote_identifier(column)} LIKE ? ESCAPE '\\'" for column in text_columns
@@ -1326,6 +1412,8 @@ def _try_exists_query(
     combined_where = f"({where_sql}) AND ({entity_clause})" if where_sql else entity_clause
     selected = _select_columns(table, mentioned)
     columns_sql = ", ".join(_quote_identifier(column) for column in selected)
+    all_columns_sql = ", ".join(_quote_identifier(column) for column in table.columns)
+    selected_indices = [table.columns.index(column) for column in selected]
     db = _TableDatabase([table])
     try:
         columns, rows = db.query(
@@ -1333,6 +1421,24 @@ def _try_exists_query(
             f"{_row_order_sql(table, mentioned)}",
             [*params, *([entity_pattern] * len(text_columns))],
         )
+        if not rows:
+            # 精确子串未命中时支持简称/缩写（如“中国海油”→“中国海洋石油集团有限公司”）。
+            _, full_rows = db.query(
+                f"SELECT {all_columns_sql} FROM t0{where_clause}"  # nosec B608 - 标识符经双引号转义，值使用参数绑定
+                f"{_row_order_sql(table, mentioned)}",
+                params,
+            )
+            matched = [
+                row
+                for row in full_rows
+                if any(_cell_matches_entity(intent.entity, cell) for cell in row)
+            ]
+            if matched:
+                columns = list(selected)
+                rows = [
+                    tuple(row[index] for index in selected_indices)
+                    for row in matched[: MAX_RESULT_ROWS + 1]
+                ]
     except sqlite3.Error as exc:
         logger.debug("存在性查询 SQL 执行失败：%s", exc)
         return None
