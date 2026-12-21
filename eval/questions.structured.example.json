@@ -98,6 +98,14 @@
       "expected_mode": "rag"
     },
     {
+      "id": "entity-rank-lookup",
+      "category": "entity",
+      "question": "远洋能源在 2026 星河 50 强中排第几？",
+      "expected_sources": ["ranking_demo.md"],
+      "expected_facts": ["远洋能源", "|2|"],
+      "expected_mode": "structured"
+    },
+    {
       "id": "fact-currency-unit",
       "category": "fact",
       "question": "星河 50 强榜单的货币单位是什么？",
