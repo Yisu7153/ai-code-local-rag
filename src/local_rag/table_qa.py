@@ -254,37 +254,68 @@ def _has_breakdown_cue(compact: str) -> bool:
     return False
 
 
+def _normalize_entity_candidate(raw: str) -> str | None:
+    entity = re.sub(r"^(?:请问|帮我查一下|帮我查|我想知道|查一下|问一下)+", "", raw.strip()).strip()
+    suffix_match = re.search(r"(?:公司|企业|城市)$", entity)
+    if suffix_match is not None:
+        prefix = entity[: suffix_match.start()].strip()
+        prefix = re.sub(r"(?:这家|那家)$", "", prefix).strip()
+        if len(prefix) < 2 or prefix in _GENERIC_ENTITY_PREFIXES:
+            # “有没有中国企业”属于集合筛选，不是具体实体是否在榜。
+            return None
+        entity = prefix
+    if 2 <= len(entity) <= 30:
+        return entity
+    return None
+
+
 def _extract_entity(compact: str) -> str | None:
     for pattern in _EXISTS_PATTERNS:
         match = pattern.search(compact)
         if match is None:
             continue
-        entity = match.group(1).strip()
-        entity = re.sub(r"^(?:请问|帮我查一下|帮我查|我想知道|查一下|问一下)+", "", entity).strip()
-        suffix_match = re.search(r"(?:公司|企业|城市)$", entity)
-        if suffix_match is not None:
-            prefix = entity[: suffix_match.start()].strip()
-            prefix = re.sub(r"(?:这家|那家)$", "", prefix).strip()
-            if len(prefix) < 2 or prefix in _GENERIC_ENTITY_PREFIXES:
-                # “有没有中国企业”属于集合筛选，不是具体实体是否在榜。
-                continue
-            entity = prefix
-        if 2 <= len(entity) <= 30:
+        entity = _normalize_entity_candidate(match.group(1))
+        if entity is not None:
             return entity
     return None
 
 
-def _is_subsequence(needle: str, haystack: str) -> bool:
-    iterator = iter(haystack)
-    return all(char in iterator for char in needle)
+def _extract_lookup_entity(compact: str) -> str | None:
+    if not any(
+        word in compact for word in ("排第几", "第几名", "排名", "营业收入", "营收", "利润")
+    ):
+        return None
+    match = re.search(
+        r"^(.+?)在.{0,40}(?:世界500强|中国500强|全球500强|\d+强|财富|榜单|名单|排行榜)",
+        compact,
+    )
+    if match is None:
+        return None
+    return _normalize_entity_candidate(match.group(1))
+
+
+def _subsequence_span(needle: str, haystack: str) -> tuple[int, int] | None:
+    if len(needle) < 2 or len(haystack) < len(needle):
+        return None
+    position = 0
+    first: int | None = None
+    last = 0
+    for char in needle:
+        index = haystack.find(char, position)
+        if index == -1:
+            return None
+        if first is None:
+            first = index
+        last = index
+        position = index + 1
+    start = first or 0
+    return start, last - start + 1
 
 
 def _cell_matches_entity(entity: str, cell: object) -> bool:
     needle = _compact(entity)
     haystack = _compact(str(cell))
-    if len(needle) < 2 or len(haystack) < len(needle):
-        return False
-    return needle in haystack or _is_subsequence(needle, haystack)
+    return needle in haystack or _subsequence_span(needle, haystack) is not None
 
 
 def detect_intent(question: str) -> TableIntent | None:
@@ -294,6 +325,12 @@ def detect_intent(question: str) -> TableIntent | None:
     entity = _extract_entity(compact)
     if entity is not None:
         return TableIntent(kind="exists", entity=entity)
+    lookup_entity = _extract_lookup_entity(compact)
+    if lookup_entity is not None:
+        if "世界500强" in compact and "中国500强" in compact:
+            # 同时涉及两个榜单时交给只读 LLM SQL 做多表查询，规则层不擅自只查其中一张表。
+            return TableIntent(kind="query", entity=lookup_entity, group_by=True)
+        return TableIntent(kind="lookup", entity=lookup_entity)
 
     top_match = re.search(r"(?<![目之以])(?:前|top)(\d+|[零一二两三四五六七八九十百]+)", compact)
     subset_rank = False
@@ -404,7 +441,7 @@ def _column_aliases(column: str) -> tuple[str, ...]:
     if "利润" in column:
         aliases.update({"利润", "净利润"})
     if column == "排名":
-        aliases.update({"排名", "名次"})
+        aliases.update({"排名", "名次", "排第几", "排名第几", "第几", "第几名"})
     if column == "本年排名":
         aliases.update({"本年排名", "今年排名"})
     if column == "上年排名":
@@ -623,9 +660,24 @@ def rank_tables(
     scores = bm25_scores(question, descriptors)
     query_tokens = set(lexical_tokens(question))
     entity_target = intent.entity
+    world_requested = "世界500强" in compact or "全球500强" in compact
+    china_requested = "中国500强" in compact
+    requested_list: tuple[str, ...] | None = None
+    if world_requested and not china_requested:
+        requested_list = ("世界500强", "全球500强")
+    elif china_requested and not world_requested:
+        requested_list = ("中国500强",)
+    if requested_list is not None and not any(
+        any(key in _compact(table.heading) for key in requested_list) for table in tables
+    ):
+        requested_list = None
     ranked: list[_RankedTable] = []
     for index, (table, score) in enumerate(zip(tables, scores, strict=True)):
         if table.row_count == 0:
+            continue
+        if requested_list is not None and not any(
+            key in _compact(table.heading) for key in requested_list
+        ):
             continue
         if not _table_supports(compact, intent, table):
             continue
@@ -1384,13 +1436,11 @@ def _try_group_query(
     )
 
 
-def _try_exists_query(
+def _find_entity_rows(
     question: str,
-    intent: TableIntent,
+    entity: str,
     table: StructuredTable,
-) -> TableQueryOutcome | None:
-    if not intent.entity:
-        return None
+) -> tuple[list[str], list[tuple[Any, ...]], bool] | None:
     compact = _compact(question)
     mentioned = _mentioned_columns(compact, table)
     conditions, complete = _parse_numeric_conditions(compact, table)
@@ -1405,7 +1455,7 @@ def _try_exists_query(
         return None
     where_sql, params = _build_where(compact, table, numeric_conditions=conditions)
     where_clause = f" WHERE {where_sql}" if where_sql else ""
-    entity_pattern = _like_pattern(intent.entity)
+    entity_pattern = _like_pattern(entity)
     entity_clause = " OR ".join(
         f"{_quote_identifier(column)} LIKE ? ESCAPE '\\'" for column in text_columns
     )
@@ -1428,25 +1478,48 @@ def _try_exists_query(
                 f"{_row_order_sql(table, mentioned)}",
                 params,
             )
-            matched = [
-                row
-                for row in full_rows
-                if any(_cell_matches_entity(intent.entity, cell) for cell in row)
-            ]
-            if matched:
+            needle = _compact(entity)
+            scored: list[tuple[tuple[int, int], tuple[Any, ...]]] = []
+            for row in full_rows:
+                best_score: tuple[int, int] | None = None
+                for cell in row:
+                    span = _subsequence_span(needle, _compact(str(cell)))
+                    if span is None:
+                        continue
+                    score = (span[1], span[0])
+                    if best_score is None or score < best_score:
+                        best_score = score
+                if best_score is not None:
+                    scored.append((best_score, row))
+            if scored:
+                best = min(score for score, _ in scored)
+                matched = [row for score, row in scored if score == best]
                 columns = list(selected)
                 rows = [
                     tuple(row[index] for index in selected_indices)
                     for row in matched[: MAX_RESULT_ROWS + 1]
                 ]
     except sqlite3.Error as exc:
-        logger.debug("存在性查询 SQL 执行失败：%s", exc)
+        logger.debug("实体查询 SQL 执行失败：%s", exc)
         return None
     finally:
         db.close()
 
     truncated = len(rows) > MAX_RESULT_ROWS
-    rows = rows[:MAX_RESULT_ROWS]
+    return list(columns), list(rows[:MAX_RESULT_ROWS]), truncated
+
+
+def _try_exists_query(
+    question: str,
+    intent: TableIntent,
+    table: StructuredTable,
+) -> TableQueryOutcome | None:
+    if not intent.entity:
+        return None
+    found = _find_entity_rows(question, intent.entity, table)
+    if found is None:
+        return None
+    columns, rows, truncated = found
     if rows:
         intro = (
             f"是。在{_table_label(table)}表格中找到“{intent.entity}”相关记录（共 {len(rows)} 条）："
@@ -1472,6 +1545,40 @@ def _try_exists_query(
     )
 
 
+def _try_lookup_query(
+    question: str,
+    intent: TableIntent,
+    table: StructuredTable,
+) -> TableQueryOutcome | None:
+    if not intent.entity:
+        return None
+    found = _find_entity_rows(question, intent.entity, table)
+    if found is None:
+        return None
+    columns, rows, truncated = found
+    if rows:
+        intro = (
+            f"根据{_table_label(table)}表格，找到“{intent.entity}”相关记录（共 {len(rows)} 条）："
+        )
+        answer = _render_table_rows(
+            intro=intro,
+            columns=columns,
+            rows=rows,
+            tables=(table,),
+            truncated=truncated,
+        )
+    else:
+        body = f"未在{_table_label(table)}表格中找到“{intent.entity}”。"
+        answer = _with_citations(body, 1)
+    return TableQueryOutcome(
+        answer=answer,
+        tables=(table,),
+        sql="lookup",
+        row_count=len(rows),
+        mode="rule",
+    )
+
+
 def _try_rule_query(
     question: str,
     intent: TableIntent,
@@ -1482,6 +1589,8 @@ def _try_rule_query(
         return None
     if intent.kind == "exists":
         return _try_exists_query(question, intent, table)
+    if intent.kind == "lookup":
+        return _try_lookup_query(question, intent, table)
     if intent.group_by:
         if intent.kind in {"count", "sum", "avg", "max", "min"}:
             return _try_group_query(question, intent, table)

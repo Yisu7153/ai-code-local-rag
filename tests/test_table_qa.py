@@ -109,7 +109,6 @@ def test_detect_intent_recognizes_table_question_patterns(question: str, kind: s
     "question",
     [
         "国家电网在财富中国500和世界500榜单分别是什么情况",
-        "阿里巴巴在财富中国500强排第几？",
         "深圳的区号是多少",
         "RAG 的典型流程是什么？",
         "今天北京天气怎么样？",
@@ -117,6 +116,14 @@ def test_detect_intent_recognizes_table_question_patterns(question: str, kind: s
 )
 def test_detect_intent_ignores_regular_rag_questions(question: str) -> None:
     assert detect_intent(question) is None
+
+
+def test_detect_intent_recognizes_entity_rank_lookup() -> None:
+    intent = detect_intent("阿里巴巴在财富中国500强排第几？")
+
+    assert intent is not None
+    assert intent.kind == "lookup"
+    assert intent.entity == "阿里巴巴"
 
 
 @pytest.mark.parametrize(
@@ -306,10 +313,104 @@ def test_existence_query_answers_yes_or_no_without_dumping_whole_table() -> None
 
 
 def test_year_context_does_not_trigger_numeric_filter_list() -> None:
+    table = _table(
+        ("排名", "公司名称", "营业收入(百万美元)"),
+        [
+            ("3", "国家电网有限公司", "555,371.4"),
+            ("86", "中国南方电网有限责任公司", "118,796.7"),
+        ],
+        heading="2026 世界500强 > 二、完整榜单（1—500）",
+    )
     question = "国网在2026财富世界500强里的排名和营业收入是多少"
 
-    assert detect_intent(question) is None
-    assert answer_table_question(question, _ranking_tables()) is None
+    intent = detect_intent(question)
+    outcome = answer_table_question(question, [table])
+
+    assert intent is not None
+    assert intent.kind == "lookup"
+    assert intent.entity == "国网"
+    assert outcome is not None
+    assert outcome.mode == "rule"
+    assert outcome.row_count == 1
+    assert "| 3 | 国家电网有限公司 | 555,371.4 |" in outcome.answer
+    assert "中国南方电网有限责任公司" not in outcome.answer
+    assert "符合条件的记录共 500 条" not in outcome.answer
+
+
+def test_entity_lookup_respects_requested_list_name() -> None:
+    world = _table(
+        ("排名", "公司名称", "营业收入(百万美元)"),
+        [("10", "中国石油天然气集团有限公司", "401,927")],
+        heading="2026 年《财富》世界 500 强排行榜（完整榜单） > 二、完整榜单（1—500）",
+        source="world.md",
+    )
+    china = _table(
+        ("排名", "公司名称", "营业收入(百万美元)"),
+        [("2", "中国石油天然气集团有限公司", "401,927")],
+        heading="2026 年《财富》中国 500 强排行榜（完整榜单） > 二、完整榜单（1—500）",
+        source="china.md",
+        table_index=1,
+    )
+
+    world_out = answer_table_question(
+        "中国石油天然气集团在2026财富世界500强里排第几", [world, china]
+    )
+    china_out = answer_table_question(
+        "中国石油天然气集团在2026财富中国500强里排第几", [world, china]
+    )
+
+    assert world_out is not None
+    assert "| 10 | 中国石油天然气集团有限公司 |" in world_out.answer
+    assert "| 2 |" not in world_out.answer
+    assert china_out is not None
+    assert "| 2 | 中国石油天然气集团有限公司 |" in china_out.answer
+    assert "| 10 |" not in china_out.answer
+
+
+def test_multi_list_entity_lookup_routes_to_llm_sql() -> None:
+    tables = [
+        _table(
+            ("排名", "公司名称", "营业收入(百万美元)"),
+            [("81", "华为投资控股有限公司", "122,562.7")],
+            heading="2026 年《财富》世界 500 强排行榜（完整榜单） > 二、完整榜单（1—500）",
+            source="world.md",
+        ),
+        _table(
+            ("排名", "公司名称", "营业收入(百万美元)"),
+            [("21", "华为投资控股有限公司", "122,562.7")],
+            heading="2026 年《财富》中国 500 强排行榜（完整榜单） > 二、完整榜单（1—500）",
+            source="china.md",
+            table_index=1,
+        ),
+    ]
+    question = "华为在2026世界500强和中国500强中的排名分别是多少"
+    llm = FakeLLM('SELECT "排名", "公司名称" FROM t0 WHERE "公司名称" LIKE \'%华为%\'')
+
+    intent = detect_intent(question)
+    outcome = answer_table_question(question, tables, llm=llm)
+
+    assert intent is not None
+    assert intent.kind == "query"
+    assert intent.entity == "华为"
+    assert outcome is not None
+    assert outcome.mode == "llm"
+    assert len(llm.calls) == 1
+
+
+def test_entity_lookup_answers_rank_without_extra_unverified_claims() -> None:
+    table = _table(
+        ("排名", "公司名称", "营业收入(百万美元)"),
+        [("10", "中国石油天然气集团有限公司", "401,927")],
+        heading="2026 世界500强 > 二、完整榜单（1—500）",
+    )
+
+    outcome = answer_table_question("中国石油天然气集团在2026财富世界500强里排第几", [table])
+
+    assert outcome is not None
+    assert outcome.mode == "rule"
+    assert outcome.row_count == 1
+    assert "| 10 | 中国石油天然气集团有限公司 |" in outcome.answer
+    assert "第 3 位" not in outcome.answer
 
 
 def test_abbreviated_company_name_matches_by_subsequence() -> None:
