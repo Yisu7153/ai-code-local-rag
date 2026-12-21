@@ -69,6 +69,7 @@ class RAGAnswer:
     sources: list[Citation] = field(default_factory=list)
     fallback: bool = False
     cited_indices: tuple[int, ...] = ()
+    mode: str = "rag"
 
 
 @dataclass(slots=True)
@@ -80,6 +81,9 @@ class IngestReport:
     chunks_added: int = 0
     chunks_removed: int = 0
     total_chunks: int = 0
+    tables_added: int = 0
+    tables_removed: int = 0
+    total_tables: int = 0
     skipped_files: list[SkippedFile] = field(default_factory=list)
 
     @property

@@ -356,6 +356,11 @@ class FaissVectorStore:
         self._load_state()
         return dict(self._documents)
 
+    def chunks_for_source(self, source: str) -> list[Chunk]:
+        """按文档返回片段（保持文档内顺序），用于结构化答案定位引用片段。"""
+        self._load_state()
+        return [chunk for chunk in self._chunks if chunk.source == source]
+
     def search(self, query_vector: np.ndarray, top_k: int) -> list[RetrievedChunk]:
         if top_k < 1:
             raise ValueError("top_k 必须大于等于 1")

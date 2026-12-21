@@ -739,3 +739,117 @@ def test_llm_errors_propagate(tmp_path: Path) -> None:
 
     with pytest.raises(LLMError, match="服务不可用"):
         pipeline.ask("query")
+
+
+def _ranking_markdown(second_company: str = "乙公司") -> str:
+    return (
+        "# 2026 世界500强\n\n"
+        "| 排名 | 公司名称 | 营业收入(百万美元) |\n"
+        "|---:|---|---:|\n"
+        "| 1 | 甲公司 | 100 |\n"
+        f"| 2 | {second_company} | 200 |\n"
+    )
+
+
+def test_ingest_extracts_tables_and_structured_ask_skips_embedding_and_llm(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path, chunk_size=500)
+    table_text = (
+        "| 排名 | 公司名称 | 营业收入(百万美元) |\n"
+        "|---:|---|---:|\n"
+        "| 1 | 甲公司 | 100 |\n"
+        "| 2 | 乙公司 | 200 |"
+    )
+    embedder = ControlledEmbedder({table_text: [1.0, 0.0]})
+    pipeline, llm = _pipeline(settings, embedder)
+    docs = tmp_path / "docs"
+    path = _write(docs / "rank.md", _ranking_markdown())
+
+    report = pipeline.ingest([docs])
+    answer = pipeline.ask("2026世界500强里有哪些中国企业，公司名称和营业收入是多少")
+
+    assert report.tables_added == 1
+    assert report.tables_removed == 0
+    assert report.total_tables == 1
+    assert answer.mode == "structured"
+    assert answer.fallback is False
+    assert "甲公司" in answer.answer
+    assert "乙公司" in answer.answer
+    assert "| 公司名称 | 营业收入(百万美元) |" in answer.answer
+    assert answer.cited_indices == (1,)
+    assert len(answer.sources) == 1
+    assert answer.sources[0].source == "docs/rank.md"
+    assert answer.sources[0].heading == "2026 世界500强"
+    assert embedder.query_calls == []
+    assert llm.calls == []
+    assert path.exists()
+
+
+def test_incremental_ingest_keeps_table_store_in_sync(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, chunk_size=500)
+    old_text = (
+        "| 排名 | 公司名称 | 营业收入(百万美元) |\n"
+        "|---:|---|---:|\n"
+        "| 1 | 甲公司 | 100 |\n"
+        "| 2 | 乙公司 | 200 |"
+    )
+    new_text = (
+        "| 排名 | 公司名称 | 营业收入(百万美元) |\n"
+        "|---:|---|---:|\n"
+        "| 1 | 丙公司 | 300 |\n"
+        "| 2 | 丁公司 | 400 |"
+    )
+    embedder = ControlledEmbedder({old_text: [1.0, 0.0], new_text: [1.0, 0.0]})
+    pipeline, _ = _pipeline(settings, embedder)
+    docs = tmp_path / "docs"
+    path = _write(docs / "rank.md", _ranking_markdown())
+
+    pipeline.ingest([docs])
+    unchanged = pipeline.ingest([docs])
+    _write(
+        path,
+        _ranking_markdown("丁公司")
+        .replace("甲公司", "丙公司")
+        .replace("100", "300")
+        .replace("200", "400"),
+    )
+    updated = pipeline.ingest([docs])
+    answer = pipeline.ask("2026世界500强里有哪些中国企业，公司名称和营业收入是多少")
+    path.unlink()
+    deleted = pipeline.ingest([docs])
+
+    assert unchanged.unchanged == 1
+    assert unchanged.tables_added == 0
+    assert unchanged.total_tables == 1
+    assert updated.updated == 1
+    assert updated.tables_added == 1
+    assert updated.tables_removed == 1
+    assert updated.total_tables == 1
+    assert answer.mode == "structured"
+    assert "丙公司" in answer.answer
+    assert "丁公司" in answer.answer
+    assert "甲公司" not in answer.answer
+    assert deleted.deleted == 1
+    assert deleted.tables_removed == 1
+    assert deleted.total_tables == 0
+
+
+def test_structured_qa_can_be_disabled_to_use_text_rag(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, chunk_size=500, structured_qa_enabled=False)
+    table_text = (
+        "| 排名 | 公司名称 | 营业收入(百万美元) |\n"
+        "|---:|---|---:|\n"
+        "| 1 | 甲公司 | 100 |\n"
+        "| 2 | 乙公司 | 200 |"
+    )
+    question = "2026世界500强里有哪些中国企业，公司名称和营业收入是多少"
+    embedder = ControlledEmbedder({table_text: [1.0, 0.0], question: [1.0, 0.0]})
+    pipeline, llm = _pipeline(settings, embedder)
+    pipeline.ingest([_write(tmp_path / "docs" / "rank.md", _ranking_markdown())])
+
+    answer = pipeline.ask(question)
+
+    assert answer.mode == "rag"
+    assert embedder.query_calls == [question]
+    assert len(llm.calls) == 1

@@ -32,6 +32,8 @@ from .models import (
 from .prompts import PromptTemplates, load_prompts
 from .retrieval import rerank_hybrid
 from .splitter import split_documents
+from .table_qa import TableQueryOutcome, answer_table_question
+from .tables import TableStore, extract_tables
 from .vector_store import DocumentUpdate, FaissVectorStore
 
 logger = logging.getLogger(__name__)
@@ -162,12 +164,14 @@ class RAGPipeline:
         store: FaissVectorStore,
         llm: LLMClient | None = None,
         prompts: PromptTemplates | None = None,
+        table_store: TableStore | None = None,
     ) -> None:
         self._settings = settings
         self._embedder = embedder
         self._store = store
         self._llm = llm
         self._prompts = prompts
+        self._table_store = table_store or TableStore(store.index_dir)
 
     def ingest(
         self,
@@ -245,6 +249,12 @@ class RAGPipeline:
             deleted_sources=deleted_sources,
             rebuild=rebuild,
         )
+        tables_by_source = {document.source: extract_tables(document) for document in changed_docs}
+        table_result = self._table_store.apply_changes(
+            tables_by_source,
+            deleted_sources=deleted_sources,
+            rebuild=rebuild,
+        )
 
         added = sum(1 for update in updates if update.document.source not in existing)
         updated = len(updates) - added
@@ -256,16 +266,20 @@ class RAGPipeline:
             chunks_added=apply_result.chunks_added,
             chunks_removed=apply_result.chunks_removed,
             total_chunks=apply_result.total_chunks,
+            tables_added=table_result.tables_added,
+            tables_removed=table_result.tables_removed,
+            total_tables=table_result.total_tables,
             skipped_files=list(load_result.skipped),
         )
         logger.debug(
-            "入库完成：新增 %d，更新 %d，未变 %d，删除 %d，跳过 %d，片段总数 %d",
+            "入库完成：新增 %d，更新 %d，未变 %d，删除 %d，跳过 %d，片段总数 %d，表格总数 %d",
             report.added,
             report.updated,
             report.unchanged,
             report.deleted,
             report.skipped,
             report.total_chunks,
+            report.total_tables,
         )
         return report
 
@@ -341,6 +355,11 @@ class RAGPipeline:
         if manifest.chunk_count == 0:
             return _fallback_answer()
 
+        if self._settings.structured_qa_enabled:
+            structured = self._answer_from_tables(clean_question)
+            if structured is not None:
+                return structured
+
         query_vector = self._embedder.embed_query(clean_question)
         fetch_k = min(k * RETRIEVAL_FETCH_FACTOR, MAX_TOP_K)
         retrieved = self._store.search(query_vector, fetch_k)
@@ -390,4 +409,52 @@ class RAGPipeline:
             sources=citations,
             fallback=False,
             cited_indices=valid_indices,
+            mode="rag",
         )
+
+    def _answer_from_tables(self, question: str) -> RAGAnswer | None:
+        tables = self._table_store.load()
+        if not tables:
+            return None
+        outcome = answer_table_question(question, tables, llm=self._llm)
+        if outcome is None:
+            return None
+        citations = self._structured_citations(outcome)
+        logger.debug(
+            "结构化表格回答：mode=%s，引用表格 %d 张，SQL/操作=%s",
+            outcome.mode,
+            len(citations),
+            outcome.sql,
+        )
+        return RAGAnswer(
+            answer=outcome.answer,
+            sources=citations,
+            fallback=False,
+            cited_indices=tuple(citation.index for citation in citations),
+            mode="structured",
+        )
+
+    def _structured_citations(self, outcome: TableQueryOutcome) -> list[Citation]:
+        citations: list[Citation] = []
+        for index, table in enumerate(outcome.tables, start=1):
+            chunks = self._store.chunks_for_source(table.source)
+            chunk_index = next(
+                (
+                    chunk.chunk_index
+                    for chunk in chunks
+                    if chunk.start_char <= table.start_char < chunk.end_char
+                ),
+                chunks[0].chunk_index if chunks else 0,
+            )
+            citations.append(
+                Citation(
+                    index=index,
+                    source=table.source,
+                    chunk_index=chunk_index,
+                    start_char=table.start_char,
+                    end_char=table.end_char,
+                    score=1.0,
+                    heading=table.heading,
+                )
+            )
+        return citations

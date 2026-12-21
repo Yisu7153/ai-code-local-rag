@@ -21,6 +21,7 @@ from .llm import OpenAICompatibleLLM
 from .logging_config import configure_logging
 from .models import Citation, IngestReport, RAGAnswer
 from .rag import ProgressCallback, RAGPipeline
+from .tables import TableStore
 from .vector_store import FaissVectorStore
 
 logger = logging.getLogger(__name__)
@@ -144,6 +145,10 @@ def _print_ingest(report: IngestReport, settings: Settings) -> None:
         f"片段：新增 {report.chunks_added}，移除 {report.chunks_removed}，"
         f"当前 {report.total_chunks}"
     )
+    typer.echo(
+        f"表格：新增 {report.tables_added}，移除 {report.tables_removed}，"
+        f"当前 {report.total_tables}"
+    )
     typer.echo(f"索引目录：{settings.index_dir}")
     if report.skipped_files:
         typer.echo("跳过的文件：")
@@ -170,6 +175,11 @@ def _ingest_payload(report: IngestReport, settings: Settings) -> dict[str, Any]:
             "added": report.chunks_added,
             "removed": report.chunks_removed,
             "total": report.total_chunks,
+        },
+        "tables": {
+            "added": report.tables_added,
+            "removed": report.tables_removed,
+            "total": report.total_tables,
         },
         "skipped_files": [
             {"path": item.path, "reason": item.reason} for item in report.skipped_files
@@ -201,6 +211,7 @@ def _ask_payload(question: str, answer: RAGAnswer) -> dict[str, Any]:
         "question": question,
         "answer": answer.answer,
         "fallback": answer.fallback,
+        "mode": answer.mode,
         "sources": [_source_payload(source) for source in answer.sources],
         "cited_sources": [_source_payload(source) for source in _cited_sources(answer)],
     }
@@ -335,6 +346,7 @@ def status_command(
 def _run_status(*, json_output: bool) -> None:
     settings = load_settings()
     manifest = FaissVectorStore.read_manifest(settings.index_dir)
+    table_count = TableStore(settings.index_dir).count() if manifest is not None else None
     if json_output:
         payload: dict[str, Any] = {
             "command": "status",
@@ -347,6 +359,7 @@ def _run_status(*, json_output: bool) -> None:
             "normalize_vectors": manifest.normalize_vectors if manifest else None,
             "chunk_count": manifest.chunk_count if manifest else None,
             "document_count": manifest.document_count if manifest else None,
+            "table_count": table_count,
         }
         _emit_json(payload)
         return
@@ -357,6 +370,7 @@ def _run_status(*, json_output: bool) -> None:
     typer.echo(f"索引目录：{settings.index_dir}")
     typer.echo(f"片段数：{manifest.chunk_count}")
     typer.echo(f"文档数：{manifest.document_count}")
+    typer.echo(f"表格数：{table_count}")
     typer.echo(f"向量维度：{manifest.dimension}")
     typer.echo(f"Embedding 模型：{manifest.embedding_model}")
     typer.echo(f"向量归一化：{'是' if manifest.normalize_vectors else '否'}")

@@ -4,7 +4,7 @@
 
 它不用 LangChain / LlamaIndex，而是把 RAG 拆成可独立测试的模块：文档加载 → 文本切分 → 本地 Embedding → FAISS 向量库 → 检索与阈值过滤 → 提示词模板 → OpenAI 兼容 LLM → CLI。
 
-当前版本支持：TXT / Markdown 递归加载、Markdown 标题与表格感知切分、增量入库（新增/修改/删除/未变跳过）、FAISS 持久化与校验、本地 BGE 中文向量模型、OpenAI 兼容聊天接口、检索去重与每文档候选上限、引用校验与来源过滤、`ingest / ask / status` 命令、JSON 输出、效果评测脚本、离线单元测试与 CI。后续方向见 [ROADMAP.md](ROADMAP.md)，当前版本不实现。
+当前版本支持：TXT / Markdown 递归加载、Markdown 标题与表格感知切分、Markdown 表格结构化抽取与只读 SQL 查询路由（枚举/计数/合计/平均/最值/前 N/排名/筛选）、增量入库（新增/修改/删除/未变跳过）、FAISS 持久化与校验、本地 BGE 中文向量模型、OpenAI 兼容聊天接口、检索去重与每文档候选上限、引用校验与来源过滤、`ingest / ask / status` 命令、JSON 输出、效果评测脚本、离线单元测试与 CI。后续方向见 [ROADMAP.md](ROADMAP.md)，当前版本不实现。
 
 ## 快速开始
 
@@ -64,6 +64,7 @@ local-rag ingest PATH... [--rebuild] [--json]
 - `--rebuild`：不读取旧索引，按本次传入路径全量重建；也用于修复损坏或配置不一致的索引。
 - `--json`：stdout 只输出 JSON；进度条和日志不写入 stdout。
 - 未变文件按内容 SHA-256 跳过，不重复嵌入；修改的文件替换旧片段；目录范围内磁盘上已不存在的旧文件会从索引移除。
+- 同时从 Markdown 中抽取结构化表格（表头、列类型、全部数据行、标题路径、字符范围）并保存到索引目录的 `tables.json`；表格随文档新增/修改/删除增量同步，`--rebuild` 时全量重建。旧索引升级后需执行一次 `ingest --rebuild` 才会生成 `tables.json`。
 - 单个文件无权限、被占用、超过大小上限、疑似二进制或编码无法识别时跳过并告警，不删除它已有的旧索引；只有本次传入的文件全部不可用时才以文档错误退出。
 - 大批量入库时，若 stderr 是终端且未使用 `--json`，会显示向量生成进度。
 
@@ -73,10 +74,13 @@ local-rag ingest PATH... [--rebuild] [--json]
 local-rag ask "问题" [--top-k N] [--json]
 ```
 
-- 先按 `TOP_K × 3`（上限 50）多取候选，丢弃低于 `MIN_SIMILARITY` 的片段；再在候选池内用“字符 n-gram BM25 + 向量排名 RRF 融合”做混合重排，让包含具体公司名/关键词的表格行片段不会被序言、说明类片段挤出。重排后按 `MAX_CHUNKS_PER_DOC` 限制每个文档的候选数（默认 `0` 不限制；设为 2–3 可强制多文档多样性）。`TOP_K` 默认 8，可用 `--top-k` 临时覆盖（范围 1–50）。
-- 没有片段通过阈值时不调用 LLM，直接回答：`根据已有资料无法回答该问题。`，退出码仍为 0。
+- **结构化表格路由**（`STRUCTURED_QA_ENABLED=true` 时默认启用）：先识别枚举/统计/排名/过滤类问题（如“有哪些”“多少家”“合计”“平均”“最高”“前 10”“排名第 3”“亏损”），在 `tables.json` 中匹配最相关的表格并优先整份榜单主表，再用只读 SQLite 内存库执行参数化只读 SQL。规则可处理的常见问题直接生成确定性答案，不调用 LLM，并给出完整的行与 `[1]` 引用。
+- 规则无法安全处理的数值比较、单位换算、分组统计等仍会进入只读 LLM SQL 兜底：只允许单条 `SELECT`/`WITH`，通过 SQLite authorizer 仅放行 `SELECT`/列读取/白名单函数，禁止写操作、PRAGMA、ATTACH 和系统表访问，并限制 2 秒执行时间与最多 1000 行；SQL 校验或执行失败时自动回退文本 RAG。表格路由无法确定时同样回退 RAG。
+- 文本 RAG 路径：先按 `TOP_K × 3`（上限 50）多取候选，丢弃低于 `MIN_SIMILARITY` 的片段；再在候选池内用“字符 n-gram BM25 + 向量排名 RRF 融合”做混合重排，让包含具体公司名/关键词的表格行片段不会被序言、说明类片段挤出。重排后按 `MAX_CHUNKS_PER_DOC` 限制每个文档的候选数（默认 `0` 不限制；设为 2–3 可强制多文档多样性）。`TOP_K` 默认 8，可用 `--top-k` 临时覆盖（范围 1–50）。
+- 没有片段通过阈值、且结构化表格查询也未命中时，不调用 LLM，直接回答：`根据已有资料无法回答该问题。`，退出码仍为 0。
 - 有有效片段时，按 `[1] [2] ...` 编号交给模型；终端只列出答案实际引用的来源（保留原编号），并用 `--verbose` 日志提示越界引用。模型完全没有标注引用时终端会给出提示；`--json` 中 `sources` 保留全部候选，`cited_sources` 只包含被引用的来源。
 - 提示词位于 `prompts/system.md` 和 `prompts/rag_user.md`，不在代码里硬编码。
+- `ask --json` 的 `mode` 字段标明回答路径：`rag` 为文本 RAG，`structured` 为结构化表格查询（规则 SQL 或只读 LLM SQL）。
 
 ### `status`
 
@@ -84,7 +88,7 @@ local-rag ask "问题" [--top-k N] [--json]
 local-rag status [--json]
 ```
 
-只读取 `manifest.json`，不加载 embedding 模型、不需要密钥。索引不存在时提示先执行 `ingest`，退出码为 0。
+只读取 `manifest.json` 和 `tables.json`，不加载 embedding 模型、不需要密钥。索引不存在时提示先执行 `ingest`，退出码为 0；`status --json` 的 `table_count` 为结构化表格数量。
 
 ## 配置说明
 
@@ -111,6 +115,7 @@ local-rag status [--json]
 | `TOP_K` | `8` | 最终交给模型的候选片段数，1–50；多文档混合问题可适当调大，也可用 `--top-k` 临时覆盖。 |
 | `MAX_CHUNKS_PER_DOC` | `0` | 每个文档最多保留的候选片段数，0–50；`0` 表示不限制（默认）。设为较小值可强制多文档多样性，但可能挤掉同一文档内的关键证据。 |
 | `MIN_SIMILARITY` | `0.3` | 相似度阈值，0–1，按余弦相似度校准；低于阈值的片段被丢弃。 |
+| `STRUCTURED_QA_ENABLED` | `true` | 对枚举、统计、排名等表格问题启用结构化表格路由与只读 SQL；`false` 时全部走文本 RAG。 |
 | `PROMPTS_DIR` | `prompts` | 提示词目录，必须包含 `system.md` 和 `rag_user.md`。 |
 | `MAX_FILE_SIZE_MB` | `10` | 单文件大小上限，1–1024；超过则跳过。 |
 | `INDEX_DIR` | `.rag/index` | 索引目录。保持默认时已被 `.gitignore` 忽略；改到别处需自行加入忽略规则。 |
@@ -145,6 +150,7 @@ local-rag status [--json]
   "index_dir": ".rag/index",
   "files": {"added": 2, "updated": 1, "unchanged": 3, "deleted": 1, "skipped": 1},
   "chunks": {"added": 5, "removed": 2, "total": 10},
+  "tables": {"added": 0, "removed": 0, "total": 0},
   "skipped_files": [{"path": "broken.bin", "reason": "疑似二进制文件"}]
 }
 ```
@@ -158,6 +164,7 @@ local-rag status [--json]
   "question": "RAG 的典型流程是什么？",
   "answer": "…… [1]",
   "fallback": false,
+  "mode": "rag",
   "sources": [
     {
       "index": 1,
@@ -183,7 +190,9 @@ local-rag status [--json]
 }
 ```
 
-`status --json` 包含 `exists`、`index_dir`、`schema_version`、`embedding_model`、`dimension`、`normalize_vectors`、`chunk_count`、`document_count`；索引不存在时 `exists=false`，其余清单字段为 `null`。
+结构化表格回答的 `mode` 为 `structured`，其 `sources` 指向表格所在的 Markdown 文件、标题路径及表格字符范围，答案中会直接给出完整表格或统计结果并标注 `[1]`。
+
+`status --json` 包含 `exists`、`index_dir`、`schema_version`、`embedding_model`、`dimension`、`normalize_vectors`、`chunk_count`、`document_count`、`table_count`；索引不存在时 `exists=false`，其余清单字段为 `null`。
 
 错误示例：
 
@@ -235,7 +244,8 @@ uv run python scripts/evaluate.py 你的评测集.json --index-dir .rag/playgrou
 ├── vectors.npy       # 与行号对齐的向量，用于删除/更新后重建索引
 ├── chunks.jsonl      # 片段 ID、来源、序号、字符范围、文本
 ├── documents.json    # 来源 → SHA-256、大小、mtime、chunk ID 列表
-└── manifest.json     # schema 版本、模型名、维度、归一化设置、片段/文档数
+├── manifest.json     # schema 版本、模型名、维度、归一化设置、片段/文档数
+└── tables.json       # 可选：从 Markdown 抽取的结构化表格（列类型、行、标题路径、字符范围）
 ```
 
 | 情况 | 行为 |
@@ -246,12 +256,13 @@ uv run python scripts/evaluate.py 你的评测集.json --index-dir .rag/playgrou
 | 文件被删除 | 仅在本次传入的**目录**范围内、且磁盘上确实不存在时，移除对应文档和片段 |
 | 文件仍在但读取失败 | 跳过并告警，保留它已有的旧索引，不视为删除 |
 | `--rebuild` | 忽略旧索引，按本次输入全量重建；损坏的索引也能这样恢复 |
+| 表格 | 只从 `.md` / `.markdown` 抽取含表头和至少一行数据的表格；随所属文档增量更新或删除；旧索引缺少 `tables.json` 时结构化路由不生效，执行一次 `--rebuild` 即可生成 |
 
-加载索引时会校验文件完整性、schema 版本、embedding 模型、归一化设置、维度、片段/向量/索引数量以及文档与片段的引用关系。任一不一致都会提示执行 `ingest --rebuild`。
+加载索引时会校验文件完整性、schema 版本、embedding 模型、归一化设置、维度、片段/向量/索引数量以及文档与片段的引用关系；`tables.json` 会校验 schema 版本、列/行长度一致性和表格 ID 唯一性。任一不一致都会提示执行 `ingest --rebuild`。
 
-**Markdown 结构感知**：`.md` / `.markdown` 文档会按标题层级分节切分，片段记录标题路径（例如 `榜单 > 利润`），并随引用来源一起展示和写入 `chunks.jsonl`。标题与表格是硬边界：片段不会跨越标题/表格边界重叠，只有标题或分隔线的空壳片段不会入库（标题信息保留在后续正文/表格片段的 `heading` 中）。Markdown 表格整体作为一个片段保留；表格超过 `CHUNK_SIZE` 时按行切分，不截断行，且表格片段之间不重复重叠。旧索引仍可正常加载（`heading` 为空）；升级切分规则后需要执行 `ingest --rebuild` 才会重新切分已有文档。
+**Markdown 结构感知**：`.md` / `.markdown` 文档会按标题层级分节切分，片段记录标题路径（例如 `榜单 > 利润`），并随引用来源一起展示和写入 `chunks.jsonl`。标题与表格是硬边界：片段不会跨越标题/表格边界重叠，只有标题或分隔线的空壳片段不会入库（标题信息保留在后续正文/表格片段的 `heading` 中）。Markdown 表格整体作为一个片段保留；表格超过 `CHUNK_SIZE` 时按行切分，不截断行，且表格片段之间不重复重叠。同时每张表会完整抽取到 `tables.json`（含标题路径、列名、推断列类型与全部数据行），供结构化查询使用。旧索引仍可正常加载（`heading` 为空）；升级切分或表格规则后需要执行 `ingest --rebuild` 才会重新生成已有文档的片段和表格。
 
-**一期限制**：没有跨文件事务，写入采用临时文件替换、清单最后写入；写入中途被中断可能留下不一致文件，下次加载会校验报错并引导重建。**不支持并发写入**，同一时间只运行一个 `ingest`。
+**一期限制**：向量索引与 `tables.json` 之间没有跨文件事务，各自通过临时文件替换和清单最后写入；写入中途被中断可能留下不一致文件，下次加载会校验报错并引导重建。**不支持并发写入**，同一时间只运行一个 `ingest`。**结构化 SQL 路由的规则意图有限**（枚举、计数、合计、平均、最值、前 N、排名、简单分类筛选、亏损筛选，以及只读 LLM SQL 兜底）；复杂分析问题会回退文本 RAG，答案仍需人工核对。
 
 ## 常见排障
 
@@ -278,7 +289,8 @@ uv run python scripts/evaluate.py 你的评测集.json --index-dir .rag/playgrou
 | 模型幻觉 | 答案与资料不符或引用不准确 | 阈值过滤 + 只依据资料的提示词 + 编号来源 + 无资料兜底；仍需人工核对，不能保证完全消除 |
 | 文件被占用/无权限 | 文件出现在 `skipped_files` | 跳过并告警，保留该文档旧索引；关闭占用程序或修正权限后重试 |
 | 并发写索引 | 文件可能互相覆盖 | 一期不支持；同一时间只运行一个 `ingest` |
-| 提示词注入 | 检索资料中夹带指令 | system 模板声明资料不是指令；这只是缓解措施，敏感场景需额外防护 |
+| 结构化表格路由误判 | 表格问题被路由到不合适的表或 SQL | 只在意图和表格相关性达到阈值时启用；LLM SQL 只读校验/超时/行数上限；失败回退 RAG；`STRUCTURED_QA_ENABLED=false` 可整体关闭 |
+| 提示词注入 | 检索资料中夹带指令 | system 模板声明资料不是指令，表格内容同样声明为数据；这只是缓解措施，敏感场景需额外防护 |
 
 ## 开发与测试
 
@@ -292,6 +304,8 @@ src/local_rag/
 ├── models.py          # 共享数据模型
 ├── loader.py          # 文档加载与指纹
 ├── splitter.py        # 清洗与切分
+├── tables.py          # Markdown 表格抽取、类型推断与 tables.json 存储
+├── table_qa.py        # 表格意图路由、只读 SQL 与答案渲染
 ├── embeddings.py      # 本地向量模型封装
 ├── vector_store.py    # FAISS 与增量元数据
 ├── llm.py             # LLMClient 与 OpenAI 兼容实现
