@@ -4,11 +4,21 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, dataclass
+from collections import Counter
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
 from .models import RAGAnswer
+
+VALID_EXPECTED_MODES = frozenset({"rag", "structured"})
+_REFUSAL_MARKERS = (
+    "根据已有资料无法回答",
+    "无法回答该问题",
+    "资料中未",
+    "资料未提供",
+    "资料不足",
+)
 
 
 class AskPipeline(Protocol):
@@ -22,6 +32,8 @@ class EvalQuestion:
     answerable: bool = True
     expected_sources: tuple[str, ...] = ()
     expected_facts: tuple[str, ...] = ()
+    category: str = ""
+    expected_mode: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +58,10 @@ class QuestionResult:
     cited_source_recall: float | None
     has_valid_citation: bool | None
     fallback_correct: bool | None
+    category: str = ""
+    mode: str = "rag"
+    expected_mode: str | None = None
+    mode_correct: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +77,8 @@ class EvaluationSummary:
     mean_cited_source_recall: float | None
     citation_valid_rate: float | None
     fallback_accuracy: float | None
+    expected_mode_accuracy: float | None = None
+    category_counts: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -71,6 +89,9 @@ class EvaluationReport:
     def summary(self) -> EvaluationSummary:
         answerable = [item for item in self.results if item.answerable]
         unanswerable = [item for item in self.results if not item.answerable]
+        category_counts = dict(
+            sorted(Counter(item.category or "未分类" for item in self.results).items())
+        )
         return EvaluationSummary(
             name=self.name,
             total=len(self.results),
@@ -83,6 +104,8 @@ class EvaluationReport:
             mean_cited_source_recall=_mean(item.cited_source_recall for item in answerable),
             citation_valid_rate=_rate(item.has_valid_citation for item in answerable),
             fallback_accuracy=_rate(item.fallback_correct for item in unanswerable),
+            expected_mode_accuracy=_rate(item.mode_correct for item in self.results),
+            category_counts=category_counts,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -154,6 +177,11 @@ def _fact_coverage(expected_facts: tuple[str, ...], answer: str) -> float | None
     return hits / len(expected_facts)
 
 
+def _is_explicit_refusal(answer: str) -> bool:
+    normalized = _normalize_text(answer)
+    return any(marker in normalized for marker in _REFUSAL_MARKERS)
+
+
 def evaluate_question(question: EvalQuestion, answer: RAGAnswer) -> QuestionResult:
     retrieved = [source.source for source in answer.sources]
     cited = [
@@ -172,8 +200,9 @@ def evaluate_question(question: EvalQuestion, answer: RAGAnswer) -> QuestionResu
     else:
         recall = reciprocal_rank = hit_at_1 = cited_recall = fact_coverage = None
         has_valid_citation = None
-        fallback_correct = bool(answer.fallback)
+        fallback_correct = bool(answer.fallback) or _is_explicit_refusal(answer.answer)
 
+    mode_correct = None if question.expected_mode is None else answer.mode == question.expected_mode
     return QuestionResult(
         id=question.id,
         question=question.question,
@@ -189,6 +218,10 @@ def evaluate_question(question: EvalQuestion, answer: RAGAnswer) -> QuestionResu
         cited_source_recall=cited_recall,
         has_valid_citation=has_valid_citation,
         fallback_correct=fallback_correct,
+        category=question.category,
+        mode=answer.mode,
+        expected_mode=question.expected_mode,
+        mode_correct=mode_correct,
     )
 
 
@@ -258,6 +291,16 @@ def load_eval_set(path: str | Path) -> EvalSet:
             raise ValueError(
                 f"可回答问题 {question_id} 至少需要 expected_sources 或 expected_facts 之一"
             )
+        category_raw = item.get("category", "")
+        if not isinstance(category_raw, str):
+            raise ValueError(f"问题 {question_id} 的 category 必须是字符串")
+        expected_mode_raw = item.get("expected_mode")
+        if expected_mode_raw is not None:
+            if (
+                not isinstance(expected_mode_raw, str)
+                or expected_mode_raw not in VALID_EXPECTED_MODES
+            ):
+                raise ValueError(f"问题 {question_id} 的 expected_mode 必须是 rag 或 structured")
         questions.append(
             EvalQuestion(
                 id=question_id,
@@ -265,6 +308,8 @@ def load_eval_set(path: str | Path) -> EvalSet:
                 answerable=answerable,
                 expected_sources=expected_sources,
                 expected_facts=expected_facts,
+                category=category_raw.strip(),
+                expected_mode=expected_mode_raw,
             )
         )
 
@@ -285,9 +330,13 @@ def format_report(report: EvaluationReport) -> str:
         f"评测集：{summary.name}",
         f"问题数：{summary.total}（可回答 {summary.answerable_count}，"
         f"不可回答 {summary.unanswerable_count}）",
-        "",
-        "逐题结果：",
     ]
+    if summary.category_counts:
+        coverage = "，".join(
+            f"{category} {count}" for category, count in summary.category_counts.items()
+        )
+        lines.append(f"分类覆盖：{coverage}")
+    lines.extend(["", "逐题结果："])
     for item in report.results:
         if item.answerable:
             detail = (
@@ -298,7 +347,9 @@ def format_report(report: EvaluationReport) -> str:
             )
         else:
             detail = f"正确兜底={'是' if item.fallback_correct else '否'}"
-        lines.append(f"- [{item.id}] {item.question} → {detail}")
+        mode_suffix = f" 模式={item.mode}" if item.expected_mode else ""
+        category_prefix = f"[{item.category}]" if item.category else ""
+        lines.append(f"- [{item.id}]{category_prefix} {item.question} → {detail}{mode_suffix}")
 
     lines.extend(
         [
@@ -311,6 +362,7 @@ def format_report(report: EvaluationReport) -> str:
             f"  引用来源覆盖率：{_percent(summary.mean_cited_source_recall)}",
             f"  有效引用率：{_percent(summary.citation_valid_rate)}",
             f"  无答案问题兜底准确率：{_percent(summary.fallback_accuracy)}",
+            f"  期望回答模式准确率：{_percent(summary.expected_mode_accuracy)}",
         ]
     )
     return "\n".join(lines)

@@ -3,36 +3,63 @@
   "questions": [
     {
       "id": "rag-flow",
+      "category": "fact",
       "question": "RAG 的典型流程是什么？",
       "expected_sources": ["rag_intro.md"],
-      "expected_facts": ["切分", "向量", "检索", "生成"]
+      "expected_facts": ["切分", "向量", "检索", "生成"],
+      "expected_mode": "rag"
+    },
+    {
+      "id": "rag-flow-steps",
+      "category": "enumeration",
+      "question": "RAG 的典型流程包含哪两个步骤？",
+      "expected_sources": ["rag_intro.md"],
+      "expected_facts": ["入库", "问答"],
+      "expected_mode": "rag"
     },
     {
       "id": "rag-hallucination",
+      "category": "fact",
       "question": "RAG 能完全消除幻觉吗？",
       "expected_sources": ["rag_intro.md"],
-      "expected_facts": ["不能", "幻觉", "人工"]
+      "expected_facts": ["不能", "幻觉", "人工"],
+      "expected_mode": "rag"
     },
     {
       "id": "faiss-ip",
+      "category": "fact",
       "question": "FAISS 的 IndexFlatIP 使用什么作为相似度？",
       "expected_sources": ["faiss_notes.txt"],
-      "expected_facts": ["内积", "余弦"]
+      "expected_facts": ["内积", "余弦"],
+      "expected_mode": "rag"
     },
     {
       "id": "faiss-large",
+      "category": "fact",
       "question": "语料很大时 FAISS 可以改用哪些近似索引？",
       "expected_sources": ["faiss_notes.txt"],
-      "expected_facts": ["IVF", "HNSW"]
+      "expected_facts": ["IVF", "HNSW"],
+      "expected_mode": "rag"
+    },
+    {
+      "id": "faiss-flat-l2",
+      "category": "entity",
+      "question": "IndexFlatL2 使用什么距离，距离越大还是越小越相关？",
+      "expected_sources": ["faiss_notes.txt"],
+      "expected_facts": ["欧氏距离", "越小"],
+      "expected_mode": "rag"
     },
     {
       "id": "mixed",
+      "category": "multi_doc",
       "question": "RAG 如何检索相关资料？语料很大时 FAISS 可以改用哪些索引？",
       "expected_sources": ["rag_intro.md", "faiss_notes.txt"],
-      "expected_facts": ["向量", "FAISS", "IVF", "HNSW"]
+      "expected_facts": ["向量", "FAISS", "IVF", "HNSW"],
+      "expected_mode": "rag"
     },
     {
       "id": "unanswerable-weather",
+      "category": "unanswerable",
       "question": "今天北京天气怎么样？",
       "answerable": false
     }
