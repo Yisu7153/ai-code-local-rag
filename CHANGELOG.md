@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Markdown 表格结构化：新增 `local_rag.tables`，从 `.md` / `.markdown` 抽取带完整数据行的表格（标题路径、列名、推断的 `TEXT`/`INTEGER`/`REAL` 类型、字符范围），持久化到索引目录的 `tables.json`，随 `ingest` 增量新增/更新/删除，并在 `ingest`/`status` 输出中统计表格数量。
+- 结构化表格问答：新增 `local_rag.table_qa`，识别枚举、计数、合计、平均、最值、前 N、排名与分类/亏损筛选等意图，优先整份榜单主表并执行参数化只读 SQLite 查询；常见问题直接返回完整、带引用的确定性答案，不调用 LLM。
+- 只读 LLM SQL 兜底：复杂比较、单位换算或分组统计等规则查询无法安全处理时，让 LLM 基于表结构生成单条 `SELECT`/`WITH`；通过 SQLite authorizer 仅放行只读操作与白名单函数，限制 2 秒执行时间和最多 1000 行，校验或执行失败自动回退文本 RAG。
+- 新增配置 `STRUCTURED_QA_ENABLED`（默认 `true`）可整体关闭结构化路由；`ask --json` 新增 `mode` 字段（`rag` / `structured`），`status --json` 新增 `table_count`。
+- 旧索引兼容：缺少 `tables.json` 时结构化路由不生效；执行一次 `ingest --rebuild` 后生成表格数据。
+
 ### Fixed
 
 - 修复 Markdown 切分在“标题/表格边界 + overlap”下产生的递减碎片：边界直接结束当前片段且下一片段从边界开始，不再回退重叠；仅含标题/分隔线的空壳片段不再入库。修复后需执行 `ingest --rebuild` 重新切分旧索引。

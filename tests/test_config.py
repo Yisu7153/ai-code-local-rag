@@ -19,6 +19,7 @@ def test_defaults_do_not_require_llm() -> None:
     assert settings.top_k == 8
     assert settings.max_chunks_per_doc == 0
     assert settings.min_similarity == pytest.approx(0.3)
+    assert settings.structured_qa_enabled is True
     assert settings.embedding_model == "BAAI/bge-small-zh-v1.5"
     assert settings.embedding_normalize is True
     assert settings.index_dir == Path(".rag/index")
@@ -29,12 +30,14 @@ def test_environment_overrides_defaults(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("TOP_K", "7")
     monkeypatch.setenv("EMBEDDING_NORMALIZE", "false")
     monkeypatch.setenv("HF_ENDPOINT", "https://hf-mirror.com")
+    monkeypatch.setenv("STRUCTURED_QA_ENABLED", "false")
 
     settings = load_settings(env_file=None)
 
     assert settings.top_k == 7
     assert settings.embedding_normalize is False
     assert settings.hf_endpoint == "https://hf-mirror.com"
+    assert settings.structured_qa_enabled is False
 
 
 def test_reads_dotenv_file(tmp_path: Path) -> None:

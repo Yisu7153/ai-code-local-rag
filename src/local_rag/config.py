@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     top_k: int = Field(default=8, ge=1, le=50)
     max_chunks_per_doc: int = Field(default=0, ge=0, le=50)
     min_similarity: float = Field(default=0.3, ge=0.0, le=1.0)
+    structured_qa_enabled: bool = True
     prompts_dir: Path = Path("prompts")
 
     # 加载与索引

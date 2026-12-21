@@ -222,6 +222,7 @@ def test_ingest_json_is_clean_and_structured(
         "index_dir": str(settings.index_dir),
         "files": {"added": 2, "updated": 1, "unchanged": 3, "deleted": 0, "skipped": 1},
         "chunks": {"added": 5, "removed": 2, "total": 10},
+        "tables": {"added": 0, "removed": 0, "total": 0},
         "skipped_files": [{"path": "broken.bin", "reason": "疑似二进制文件"}],
     }
 
@@ -332,6 +333,7 @@ def test_ask_json_with_top_k(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         "question": "问题",
         "answer": "答案 [1]",
         "fallback": False,
+        "mode": "rag",
         "sources": [
             {
                 "index": 1,
@@ -355,6 +357,25 @@ def test_ask_json_with_top_k(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
             }
         ],
     }
+
+
+def test_ask_json_reports_structured_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _settings(tmp_path)
+    answer = RAGAnswer(
+        answer="共 2 条记录 [1]",
+        sources=[Citation(1, "docs/rank.md", 0, 0, 20, 1.0, heading="榜单")],
+        fallback=False,
+        cited_indices=(1,),
+        mode="structured",
+    )
+    _install(monkeypatch, settings, FakePipeline(answer=answer))
+
+    result = runner.invoke(cli.app, ["ask", "榜单里有哪些公司", "--json"])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["mode"] == "structured"
+    assert payload["cited_sources"][0]["heading"] == "榜单"
 
 
 def test_ask_fallback_human_and_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -465,6 +486,7 @@ def test_status_without_index_does_not_build_pipeline(
         "normalize_vectors": None,
         "chunk_count": None,
         "document_count": None,
+        "table_count": None,
     }
 
 
@@ -498,6 +520,7 @@ def test_status_with_index_reads_manifest_without_loading_model(
         "normalize_vectors": True,
         "chunk_count": 1,
         "document_count": 1,
+        "table_count": 0,
     }
 
 
